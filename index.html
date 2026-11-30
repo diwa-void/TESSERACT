@@ -255,7 +255,7 @@
       overflow: hidden;
     }
 
-    /* Top Header Bar (Matches Mockup) */
+    /* Top Header Bar */
     header.bot-header {
       padding: 18px 22px 12px;
       display: flex;
@@ -350,7 +350,7 @@
       flex-direction: column;
     }
 
-    /* Welcome / Empty Hero Screen (Matches Center & Left Mockup Screens) */
+    /* Welcome / Empty Hero Screen */
     .hero-screen {
       margin: auto 0;
       display: flex;
@@ -483,7 +483,7 @@
       letter-spacing: -0.02em;
     }
 
-    /* Quick Action Cards (Lavender & Blush Pink from Mockup) */
+    /* Quick Action Cards */
     .topic-cards-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -545,7 +545,7 @@
       opacity: 0.65;
     }
 
-    /* Chat Message Bubbles (Matches Right Mockup Screen) */
+    /* Chat Message Bubbles */
     .chat-feed {
       display: flex;
       flex-direction: column;
@@ -606,7 +606,7 @@
     }
     .chat-bubble pre code { background: none; padding: 0; }
 
-    /* Feedback & Meta Pills under Assistant Bubble (Matches "Great / Bad" chips in Mockup) */
+    /* Feedback & Meta Pills under Assistant Bubble */
     .assistant-footer {
       display: flex;
       align-items: center;
@@ -652,7 +652,7 @@
       40% { transform: scale(1); opacity: 1; }
     }
 
-    /* Bottom Dock: Holographic Orb + Pill Input Bar (Matches Mockup) */
+    /* Bottom Dock: Holographic Orb + Pill Input Bar */
     .bottom-dock {
       padding: 10px 20px 22px;
       display: flex;
@@ -849,7 +849,7 @@
 
         <div class="control-pill-group">
           <span class="control-label">Colab Tunnel URL</span>
-          <input type="text" id="tunnelUrl" class="dark-input" value="https://distant-flights-retailers-substantial.trycloudflare.com" />
+          <input type="text" id="tunnelUrl" class="dark-input" value="https://fine-leu-finder-surveys.trycloudflare.com" />
         </div>
 
         <div class="sync-card">
@@ -1027,8 +1027,8 @@
     const $ = (id) => document.getElementById(id);
 
     function init() {
-      const savedUrl = localStorage.getItem(URL_KEY);
-      if (savedUrl) $("tunnelUrl").value = savedUrl;
+      const defaultUrl = $("tunnelUrl").value.trim();
+      localStorage.setItem(URL_KEY, defaultUrl);
 
       bindEvents();
       checkBackendHealth();
