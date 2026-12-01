@@ -2468,13 +2468,15 @@ function readAsDataUrl(file) {
 
 function clearAttachedFile() {
   appState.attachedFile = null;
-  $("fileInput").value = "";
-  $("attachmentTray").classList.remove("open");
-  $("attachmentThumb").src = "";
-  $("attachmentThumb").classList.remove("visible");
-  $("attachmentDocIcon").style.display = "block";
-  $("attachmentName").textContent = "";
-  $("attachmentMeta").textContent = "";
+  if ($("fileInput")) $("fileInput").value = "";
+  $("attachmentTray")?.classList.remove("open");
+  if ($("attachmentThumb")) {
+    $("attachmentThumb").src = "";
+    $("attachmentThumb").classList.remove("visible");
+  }
+  if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
+  if ($("attachmentName")) $("attachmentName").textContent = "";
+  if ($("attachmentMeta")) $("attachmentMeta").textContent = "";
   promptBarApi?.setHasAttachment(false);
 }
 
@@ -2485,7 +2487,7 @@ async function handleFileSelected(file) {
   const maxSize = isImage ? 6 * 1024 * 1024 : 4 * 1024 * 1024;
   if (file.size > maxSize) {
     alert(`Please choose a file under ${formatBytes(maxSize)}.`);
-    $("fileInput").value = "";
+    if ($("fileInput")) $("fileInput").value = "";
     return;
   }
 
@@ -2493,11 +2495,13 @@ async function handleFileSelected(file) {
     if (isImage) {
       const dataUrl = await readAsDataUrl(file);
       appState.attachedFile = { name: file.name, size: file.size, kind: "image", dataUrl };
-      $("attachmentThumb").src = dataUrl;
-      $("attachmentThumb").classList.add("visible");
-      $("attachmentDocIcon").style.display = "none";
-      $("attachmentName").textContent = file.name;
-      $("attachmentMeta").textContent = `${formatBytes(file.size)} • Image preview ready`;
+      if ($("attachmentThumb")) {
+        $("attachmentThumb").src = dataUrl;
+        $("attachmentThumb").classList.add("visible");
+      }
+      if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "none";
+      if ($("attachmentName")) $("attachmentName").textContent = file.name;
+      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Image preview ready`;
     } else if (isPdf) {
       const rawText = await file.text();
       const extracted = rawText.replace(/[^\x20-\x7E\n\r]/g, " ").replace(/\s+/g, " ").trim();
@@ -2509,12 +2513,14 @@ async function handleFileSelected(file) {
         content: hasReadable ? extracted.slice(0, MAX_FILE_CHARS) : "",
         truncated: extracted.length > MAX_FILE_CHARS
       };
-      $("attachmentThumb").classList.remove("visible");
-      $("attachmentDocIcon").style.display = "block";
-      $("attachmentName").textContent = file.name;
-      $("attachmentMeta").textContent = hasReadable
-        ? `${formatBytes(file.size)} • PDF attached`
-        : `${formatBytes(file.size)} • PDF attached (scanned/binary)`;
+      $("attachmentThumb")?.classList.remove("visible");
+      if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
+      if ($("attachmentName")) $("attachmentName").textContent = file.name;
+      if ($("attachmentMeta")) {
+        $("attachmentMeta").textContent = hasReadable
+          ? `${formatBytes(file.size)} • PDF attached`
+          : `${formatBytes(file.size)} • PDF attached (scanned/binary)`;
+      }
     } else {
       let content = await file.text();
       let truncated = false;
@@ -2523,13 +2529,15 @@ async function handleFileSelected(file) {
         truncated = true;
       }
       appState.attachedFile = { name: file.name, size: file.size, kind: "text", content, truncated };
-      $("attachmentThumb").classList.remove("visible");
-      $("attachmentDocIcon").style.display = "block";
-      $("attachmentName").textContent = file.name;
-      $("attachmentMeta").textContent = `${formatBytes(file.size)}${truncated ? " • trimmed to fit context" : ""}`;
+      $("attachmentThumb")?.classList.remove("visible");
+      if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
+      if ($("attachmentName")) $("attachmentName").textContent = file.name;
+      if ($("attachmentMeta")) {
+        $("attachmentMeta").textContent = `${formatBytes(file.size)}${truncated ? " • trimmed to fit context" : ""}`;
+      }
     }
 
-    $("attachmentTray").classList.add("open");
+    $("attachmentTray")?.classList.add("open");
     promptBarApi?.setHasAttachment(true);
   } catch {
     alert("Could not read that file. Please try another image, PDF, or text file.");
@@ -2539,8 +2547,8 @@ async function handleFileSelected(file) {
 
 function setVoiceStrandsActive(active, label = "Voice active") {
   appState.voiceActive = !!active;
-  $("voiceStrandsBar").classList.toggle("active", appState.voiceActive);
-  $("voiceStrandsLabel").textContent = label;
+  $("voiceStrandsBar")?.classList.toggle("active", appState.voiceActive);
+  if ($("voiceStrandsLabel")) $("voiceStrandsLabel").textContent = label;
   strandsApi?.setListening(appState.voiceActive);
   promptBarApi?.setDictationState(appState.voiceActive);
 }
@@ -2576,15 +2584,17 @@ function getActiveSession() {
 }
 
 function openDrawer() {
-  $("sidebar").classList.add("open");
-  $("drawerBackdrop").classList.add("open");
-  $("menuToggleBtn").classList.remove("collapsed");
+  $("sidebar")?.classList.add("open");
+  $("drawerBackdrop")?.classList.add("open");
+  $("menuToggleBtn")?.classList.remove("collapsed");
+  $("menuToggleBtn")?.setAttribute("aria-expanded", "true");
 }
 
 function closeDrawer() {
-  $("sidebar").classList.remove("open");
-  $("drawerBackdrop").classList.remove("open");
-  $("menuToggleBtn").classList.add("collapsed");
+  $("sidebar")?.classList.remove("open");
+  $("drawerBackdrop")?.classList.remove("open");
+  $("menuToggleBtn")?.classList.add("collapsed");
+  $("menuToggleBtn")?.setAttribute("aria-expanded", "false");
 }
 
 async function persistSession(session) {
@@ -2617,7 +2627,7 @@ function createNewSession() {
   const newSess = {
     id: "thread_" + Date.now(),
     title: "New Chat",
-    persona: $("personaSelect").value,
+    persona: $("personaSelect")?.value || "default",
     updatedAt: Date.now(),
     messages: []
   };
@@ -2678,18 +2688,22 @@ async function initFirebaseSafely() {
     authSdk.onAuthStateChanged(auth, user => {
       appState.user = user;
       if (user) {
-        $("userEmailDisplay").textContent = user.email;
-        $("syncStatusDisplay").textContent = "Cloud Synced";
-        $("syncStatusDisplay").classList.remove("offline");
-        $("authActionBtn").textContent = "Logout";
-        $("authModal").classList.remove("open");
+        if ($("userEmailDisplay")) $("userEmailDisplay").textContent = user.email;
+        if ($("syncStatusDisplay")) {
+          $("syncStatusDisplay").textContent = "Cloud Synced";
+          $("syncStatusDisplay").classList.remove("offline");
+        }
+        if ($("authActionBtn")) $("authActionBtn").textContent = "Logout";
+        $("authModal")?.classList.remove("open");
         listenToFirestore(user.uid);
       } else {
         if (unsubCloud) unsubCloud();
-        $("userEmailDisplay").textContent = "Guest Mode";
-        $("syncStatusDisplay").textContent = "Local Storage";
-        $("syncStatusDisplay").classList.add("offline");
-        $("authActionBtn").textContent = "Sync";
+        if ($("userEmailDisplay")) $("userEmailDisplay").textContent = "Guest Mode";
+        if ($("syncStatusDisplay")) {
+          $("syncStatusDisplay").textContent = "Local Storage";
+          $("syncStatusDisplay").classList.add("offline");
+        }
+        if ($("authActionBtn")) $("authActionBtn").textContent = "Sync";
         loadLocal();
       }
     });
@@ -2873,7 +2887,7 @@ function renderHistory() {
     item.className = `history-item ${s.id === appState.currentId ? "active" : ""}`;
     item.onclick = () => {
       appState.currentId = s.id;
-      $("personaSelect").value = s.persona || "default";
+      if ($("personaSelect")) $("personaSelect").value = s.persona || "default";
       renderHistory();
       renderMessages();
       closeDrawer();
@@ -2881,6 +2895,7 @@ function renderHistory() {
     const title = document.createElement("span");
     title.textContent = s.title;
     const del = document.createElement("button");
+    del.type = "button";
     del.className = "btn-del-chat";
     del.innerHTML = "&times;";
     del.onclick = e => removeSession(s.id, e);
@@ -2965,7 +2980,7 @@ function renderMessages() {
     feed.appendChild(group);
   });
 
-  $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+  if ($("stageScroll")) $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
 }
 
 function extractStreamDelta(line) {
@@ -3068,8 +3083,8 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   liveBubble.style.display = "none";
   streamGroup.appendChild(liveBubble);
 
-  feed.appendChild(streamGroup);
-  $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+  feed?.appendChild(streamGroup);
+  if ($("stageScroll")) $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
 
   let accumulatedReply = "";
   let serverLatency = null;
@@ -3082,7 +3097,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     }));
 
     const bodyPayload = {
-      app_name: $("personaSelect").value,
+      app_name: $("personaSelect")?.value || "default",
       model: meta.model?.key || "qwen3-1.7b",
       effort: meta.effort || "High",
       thinking: appState.thinkingMode,
@@ -3126,7 +3141,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
             const formatted = formatText(accumulatedReply);
             liveBubble.innerHTML = formatted.html;
             attachCopyHandlers(liveBubble, formatted.rawCodeBlocks);
-            $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+            if ($("stageScroll")) $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
           }
         }
       }
@@ -3160,7 +3175,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     const isAborted = err.name === "AbortError";
     const fallbackMsg = isAborted
       ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Generation stopped.")
-      : `Connection interrupted (${err.message}). Paste your Colab tunnel URL and click or hold Deploy in the sidebar.`;
+      : `Connection interrupted (${err.message}). Paste your Colab tunnel URL and hold Deploy in the sidebar.`;
 
     sess.messages.push({
       role: "assistant",
@@ -3182,23 +3197,25 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 }
 
 function bindEvents() {
-  $("menuToggleBtn").onclick = () => {
-    if ($("sidebar").classList.contains("open")) closeDrawer();
-    else openDrawer();
-  };
-  $("closeDrawerBtn").onclick = closeDrawer;
-  $("drawerBackdrop").onclick = closeDrawer;
-  $("newChatBtn").onclick = createNewSession;
+  if ($("menuToggleBtn")) {
+    $("menuToggleBtn").onclick = () => {
+      if ($("sidebar")?.classList.contains("open")) closeDrawer();
+      else openDrawer();
+    };
+  }
+  if ($("closeDrawerBtn")) $("closeDrawerBtn").onclick = closeDrawer;
+  if ($("drawerBackdrop")) $("drawerBackdrop").onclick = closeDrawer;
+  if ($("newChatBtn")) $("newChatBtn").onclick = createNewSession;
 
-  $("fileInput").onchange = e => handleFileSelected(e.target.files?.[0]);
-  $("removeFileBtn").onclick = clearAttachedFile;
+  if ($("fileInput")) $("fileInput").onchange = e => handleFileSelected(e.target.files?.[0]);
+  if ($("removeFileBtn")) $("removeFileBtn").onclick = clearAttachedFile;
 
-  $("tunnelUrl").addEventListener("input", e => {
+  $("tunnelUrl")?.addEventListener("input", e => {
     const val = e.target.value.trim();
     localStorage.setItem(URL_KEY, val);
   });
 
-  $("tunnelUrl").addEventListener("keydown", e => {
+  $("tunnelUrl")?.addEventListener("keydown", e => {
     if (e.key === "Enter") {
       e.preventDefault();
       deployTunnelSignal();
@@ -3214,38 +3231,54 @@ function bindEvents() {
     }
   });
 
-  $("personaSelect").onchange = e => {
-    const s = getActiveSession();
-    if (s) { s.persona = e.target.value; persistSession(s); }
-  };
+  if ($("personaSelect")) {
+    $("personaSelect").onchange = e => {
+      const s = getActiveSession();
+      if (s) { s.persona = e.target.value; persistSession(s); }
+    };
+  }
 
   document.querySelectorAll(".suggestion-pill").forEach(pill => {
     pill.onclick = () => sendMessage(pill.dataset.prompt, promptBarApi?.getCurrentMeta() || {});
   });
 
-  $("thinkingToggleBtn").onclick = () => {
-    appState.thinkingMode = !appState.thinkingMode;
-    $("thinkingToggleBtn").classList.toggle("active", appState.thinkingMode);
-    $("thinkingToggleBtn").setAttribute("aria-pressed", String(appState.thinkingMode));
-    $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
-  };
+  if ($("thinkingToggleBtn")) {
+    $("thinkingToggleBtn").onclick = () => {
+      appState.thinkingMode = !appState.thinkingMode;
+      $("thinkingToggleBtn").classList.toggle("active", appState.thinkingMode);
+      $("thinkingToggleBtn").setAttribute("aria-pressed", String(appState.thinkingMode));
+      if ($("statusText")) $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
+    };
+  }
 
-  $("authActionBtn").onclick = () => {
-    if (appState.user && auth && fbMod) fbMod.signOut(auth);
-    else $("authModal").classList.add("open");
-  };
-  $("closeAuthModal").onclick = () => $("authModal").classList.remove("open");
+  if ($("authActionBtn")) {
+    $("authActionBtn").onclick = () => {
+      if (appState.user && auth && fbMod) fbMod.signOut(auth);
+      else $("authModal")?.classList.add("open");
+    };
+  }
+  if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
 
-  $("loginBtn").onclick = async () => {
-    if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
-    try { await fbMod.signInWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
-    catch (err) { $("authError").textContent = err.message; }
-  };
-  $("signupBtn").onclick = async () => {
-    if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
-    try { await fbMod.createUserWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
-    catch (err) { $("authError").textContent = err.message; }
-  };
+  if ($("loginBtn")) {
+    $("loginBtn").onclick = async () => {
+      if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
+      try { await fbMod.signInWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
+      catch (err) { $("authError").textContent = err.message; }
+    };
+  }
+  if ($("signupBtn")) {
+    $("signupBtn").onclick = async () => {
+      if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
+      try { await fbMod.createUserWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
+      catch (err) { $("authError").textContent = err.message; }
+    };
+  }
+
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && $("sidebar")?.classList.contains("open")) {
+      closeDrawer();
+    }
+  });
 }
 
 function init() {
@@ -3268,12 +3301,12 @@ function init() {
     onStop: () => {
       activeAbortController?.abort();
     },
-    onAttach: () => $("fileInput").click(),
+    onAttach: () => $("fileInput")?.click(),
     onDictate: active => toggleDictation(active),
     onEffortChange: level => {
       appState.thinkingMode = level === "High" || level === "Extra" || level === "Max";
-      $("thinkingToggleBtn").classList.toggle("active", appState.thinkingMode);
-      $("thinkingToggleBtn").setAttribute("aria-pressed", String(appState.thinkingMode));
+      $("thinkingToggleBtn")?.classList.toggle("active", appState.thinkingMode);
+      $("thinkingToggleBtn")?.setAttribute("aria-pressed", String(appState.thinkingMode));
     }
   });
 
