@@ -4,7 +4,7 @@
   --sky-ice: #bae6fd;
 
   --shell-bg: rgba(4, 9, 20, 0.16);
-  --sidebar-bg: #070e1c;
+  --sidebar-bg: #081224;
   --card-bg: rgba(12, 22, 42, 0.85);
   --card-hover: rgba(24, 42, 74, 0.92);
   --pill-bg: rgba(10, 20, 38, 0.82);
@@ -318,6 +318,12 @@ body {
   white-space: nowrap;
 }
 
+@media (prefers-contrast: more) {
+  .hold-button {
+    outline: 1px solid var(--hb-text);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hold-button {
     transition: background-color 160ms ease, box-shadow var(--hb-release) ease;
@@ -342,6 +348,7 @@ body {
 
 /* ============================================================
    ADAPTIVE 9:16 (MOBILE) & 16:9 (DESKTOP) SHELL
+   (No backdrop-blur so GlowCursor trails stay crisp everywhere)
    ============================================================ */
 .app-shell {
   aspect-ratio: 9 / 16;
@@ -375,37 +382,39 @@ body {
    SIDEBAR DRAWER (SHARP, UNBLURRED, CLOSED UNTIL OPENED)
    ============================================================ */
 .drawer-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  background: rgba(2, 6, 16, 0.65);
+  background: rgba(2, 6, 16, 0.58);
   z-index: 30;
+  display: none;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.28s var(--fluid);
+  transition: opacity 0.24s var(--fluid);
 }
 .drawer-backdrop.open {
+  display: block;
   opacity: 1;
   pointer-events: auto;
 }
 
 aside.sidebar {
-  position: absolute;
+  position: fixed;
   left: 0;
   top: 0;
   bottom: 0;
-  width: min(284px, 80%);
+  width: min(296px, 84vw);
   background: var(--sidebar-bg);
   border-right: 1px solid var(--hairline-bright);
-  z-index: 40;
+  z-index: 50;
   display: flex;
   flex-direction: column;
-  transform: translateX(-104%);
+  transform: translateX(-105%);
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.32s var(--fluid), opacity 0.22s ease, visibility 0.32s ease;
-  overflow: hidden;
-  box-shadow: 20px 0 50px rgba(0, 0, 0, 0.7);
+  transition: transform 0.28s var(--fluid), opacity 0.2s ease, visibility 0.28s ease;
+  overflow-y: auto;
+  box-shadow: 20px 0 50px rgba(0, 0, 0, 0.75);
 }
 aside.sidebar.open {
   transform: translateX(0);
@@ -512,7 +521,7 @@ aside.sidebar.open {
   color: #ffffff;
 }
 .history-item.active {
-  background: rgba(56, 189, 248, 0.22);
+  background: rgba(56, 189, 248, 0.2);
   color: #ffffff;
   font-weight: 600;
   box-shadow: var(--specular);
@@ -549,13 +558,13 @@ aside.sidebar.open {
 }
 
 .sidebar-section {
-  background: var(--card-bg);
+  background: #0d1b34;
   border: 1px solid var(--hairline);
   border-radius: 15px;
-  padding: 8px 11px;
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .ios-grouped-card {
@@ -588,14 +597,23 @@ aside.sidebar.open {
 .select-input,
 .text-input {
   width: 100%;
-  background: rgba(3, 8, 18, 0.65);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 9px;
-  padding: 6px 9px;
+  background: #050c1a;
+  border: 1px solid rgba(186, 230, 253, 0.22);
+  border-radius: 10px;
+  padding: 7px 10px;
   color: #ffffff;
   font-size: 0.8rem;
   letter-spacing: -0.01em;
   outline: none;
+  cursor: text;
+}
+.select-input {
+  cursor: pointer;
+}
+.select-input:focus,
+.text-input:focus {
+  border-color: var(--sky-bright);
+  background: #061024;
 }
 .ios-field option,
 .select-input option {
@@ -685,9 +703,7 @@ header.top-bar,
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
-  color: var(--sky-ice);
-  font-size: 1rem;
-  line-height: 1;
+  color: #1e81d1;
   display: flex;
   align-items: center;
   justify-content: center;

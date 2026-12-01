@@ -61,28 +61,28 @@
                 data-direction="right"
                 data-glow="true"
                 aria-describedby="deployHoldHint"
-                style="--hb-radius: 10px; --hb-bg: #122038; --hb-fill: #38bdf8; --hb-text: #e0f2fe; --hb-fill-text: #030812; --hb-hold: 700ms; --hb-cycles: 0.7; --hb-release: 200ms; --hb-press: 0.97; --hb-wave: 5px;"
+                style="--hb-radius: 10px; --hb-bg: #27272a; --hb-fill: #5227ff; --hb-text: #f5f5f5; --hb-fill-text: #ffffff; --hb-hold: 2000ms; --hb-cycles: 1.818; --hb-release: 200ms; --hb-press: 0.97; --hb-wave: 6px;"
               >
                 <span class="hold-button__pulse" aria-hidden="true"></span>
                 <span class="hold-button__label">
-                  <span class="hold-button__idle">Deploy</span>
-                  <span class="hold-button__done">Deployed</span>
+                  <span class="hold-button__idle">Hold to delete</span>
+                  <span class="hold-button__done">Deleted</span>
                 </span>
                 <span class="hold-button__clip" aria-hidden="true">
                   <span class="hold-button__fill">
                     <span class="hold-button__label hold-button__label--fill">
-                      <span class="hold-button__idle">Deploy</span>
-                      <span class="hold-button__done">Deployed</span>
+                      <span class="hold-button__idle">Hold to delete</span>
+                      <span class="hold-button__done">Deleted</span>
                     </span>
                   </span>
                   <span class="hold-button__crest" aria-hidden="true">
                     <span class="hold-button__label hold-button__label--fill">
-                      <span class="hold-button__idle">Deploy</span>
-                      <span class="hold-button__done">Deployed</span>
+                      <span class="hold-button__idle">Hold to delete</span>
+                      <span class="hold-button__done">Deleted</span>
                     </span>
                   </span>
                 </span>
-                <span id="deployHoldHint" class="hold-button__sr">Press and hold Deploy to connect tunnel URL</span>
+                <span id="deployHoldHint" class="hold-button__sr">Press and hold to confirm</span>
               </button>
             </div>
           </div>
@@ -129,7 +129,6 @@
       </header>
 
       <div class="stage-scroll" id="stageScroll">
-        <!-- Hero Empty State -->
         <section class="hero-screen" id="heroScreen">
           <div class="hero-logo-wrap">
             <div id="electricLogoMount" class="metallic-paint"></div>
@@ -148,11 +147,9 @@
           </div>
         </section>
 
-        <!-- Active Message Feed -->
         <section class="chat-feed" id="chatFeed" style="display: none;"></section>
       </div>
 
-      <!-- Composer Dock -->
       <footer class="composer-dock">
         <input
           type="file"
@@ -161,7 +158,6 @@
           accept=".txt,.md,.py,.js,.ts,.c,.cpp,.h,.java,.html,.css,.json,.csv,.sql,.pdf,image/png,image/jpeg,image/webp"
         />
 
-        <!-- Attachment Preview Tray -->
         <div class="attachment-tray" id="attachmentTray">
           <img id="attachmentThumb" class="attachment-thumb" alt="Attachment preview" />
           <span id="attachmentDocIcon" class="attachment-doc-icon">&#128196;</span>
@@ -172,13 +168,11 @@
           <button type="button" id="removeFileBtn" class="btn-remove-file" aria-label="Remove attachment">&times;</button>
         </div>
 
-        <!-- Voice Strands Visualizer -->
         <div class="voice-strands-bar" id="voiceStrandsBar">
           <div id="voiceStrandsMount" class="voice-strands-mount"></div>
           <span id="voiceStrandsLabel" class="voice-strands-label">Listening…</span>
         </div>
 
-        <!-- PromptBar Mount -->
         <div id="promptBarMount"></div>
       </footer>
     </main>
