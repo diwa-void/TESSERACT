@@ -4,7 +4,7 @@
   --sky-ice: #bae6fd;
 
   --shell-bg: rgba(4, 9, 20, 0.16);
-  --sidebar-bg: rgba(7, 14, 28, 0.94);
+  --sidebar-bg: rgba(7, 14, 28, 0.92);
   --card-bg: rgba(12, 22, 42, 0.72);
   --card-hover: rgba(24, 42, 74, 0.85);
   --pill-bg: rgba(10, 20, 38, 0.72);
@@ -43,25 +43,30 @@
 body {
   background: radial-gradient(circle at 50% 0%, #081832 0%, var(--bg-canvas) 72%);
   color: var(--text-primary);
-  min-height: 100dvh;
-  width: 100%;
+  height: 100dvh;
+  width: 100vw;
   display: flex;
   justify-content: center;
   align-items: center;
-  overflow-x: hidden;
+  overflow: hidden;
   position: relative;
 }
 
 /* ============================================================
    GLOW CURSOR FULL-SCREEN BACKGROUND (CLEAR & UNBLURRED)
    ============================================================ */
-.glow-cursor,
+.glow-cursor {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
 .glow-cursor.bg-glow {
   position: fixed;
   inset: 0;
   width: 100vw;
   height: 100dvh;
-  overflow: hidden;
   z-index: 0;
   pointer-events: none;
 }
@@ -79,21 +84,12 @@ body {
 .deploy-action-row {
   display: flex;
   align-items: center;
-  gap: 10px;
   margin-top: 8px;
+  width: 100%;
 }
 
 .deploy-hold-btn {
-  flex: 0 0 auto;
-  width: 108px;
-}
-
-.deploy-status-msg {
-  font-size: 0.74rem;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  width: 100%;
 }
 
 /* ---- HoldButton.css ---- */
@@ -326,58 +322,60 @@ body {
 }
 
 /* ============================================================
-   ADAPTIVE RESPONSIVE SHELL
+   ADAPTIVE 9:16 (MOBILE) & 16:9 (DESKTOP) SHELL
+   (No backdrop-blur so GlowCursor trails stay crisp everywhere)
    ============================================================ */
 .app-shell {
-  width: min(96vw, 1320px);
-  height: min(92dvh, 860px);
-  min-height: 540px;
+  aspect-ratio: 9 / 16;
+  width: min(100vw, calc(100dvh * 9 / 16));
+  height: min(100dvh, calc(100vw * 16 / 9));
   background: var(--shell-bg);
   display: flex;
-  flex-direction: row;
   position: relative;
   overflow: hidden;
   z-index: 1;
   border: 1px solid var(--hairline);
-  border-radius: 30px;
   box-shadow: 0 32px 90px rgba(0, 0, 0, 0.65);
 }
 
-@media (max-width: 720px) {
+@media (min-width: 860px) and (orientation: landscape) {
   .app-shell {
-    width: 100vw;
-    height: 100dvh;
-    min-height: 100dvh;
-    border-radius: 0;
-    border: none;
+    aspect-ratio: 16 / 9;
+    width: min(94vw, calc(88dvh * 16 / 9));
+    height: min(88dvh, calc(94vw * 9 / 16));
+    border-radius: 32px;
+  }
+}
+
+@media (max-width: 859px) and (orientation: portrait) {
+  .app-shell {
+    border-radius: 24px;
   }
 }
 
 /* ============================================================
-   SIDEBAR DRAWER (ALWAYS CLOSED UNTIL .open IS ACTIVE)
+   SIDEBAR DRAWER (ALWAYS CLOSED UNTIL OPENED)
    ============================================================ */
 .drawer-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  background: rgba(2, 6, 16, 0.65);
+  background: rgba(2, 6, 16, 0.6);
   z-index: 30;
-  display: none;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.3s var(--fluid);
 }
 .drawer-backdrop.open {
-  display: block;
   opacity: 1;
   pointer-events: auto;
 }
 
 aside.sidebar {
-  position: fixed;
+  position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: min(296px, 84vw);
+  width: min(276px, 78%);
   background: var(--sidebar-bg);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
@@ -385,7 +383,7 @@ aside.sidebar {
   z-index: 40;
   display: flex;
   flex-direction: column;
-  transform: translateX(-105%);
+  transform: translateX(-104%);
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
@@ -413,14 +411,13 @@ aside.sidebar.open {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .brand-lockup {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-width: 0;
+  gap: 8px;
 }
 
 .brand-mini-logo {
@@ -532,51 +529,17 @@ aside.sidebar.open {
   border-top: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .sidebar-section {
   background: var(--card-bg);
   border: 1px solid var(--hairline);
   border-radius: 15px;
-  padding: 9px 11px;
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-}
-
-.field-label,
-.ios-row-label {
-  font-size: 0.62rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-tertiary);
-  font-weight: 600;
-}
-
-.select-input,
-.text-input,
-.ios-field {
-  width: 100%;
-  background: rgba(4, 10, 22, 0.65);
-  border: 1px solid var(--hairline);
-  border-radius: 10px;
-  padding: 7px 10px;
-  color: #ffffff;
-  font-size: 0.8rem;
-  letter-spacing: -0.01em;
-  outline: none;
-  transition: border-color 0.2s ease;
-}
-.select-input:focus,
-.text-input:focus,
-.ios-field:focus {
-  border-color: var(--sky-bright);
-}
-.select-input option,
-.ios-field option {
-  background: #0b172c;
-  color: #ffffff;
+  gap: 4px;
 }
 
 .ios-grouped-card {
@@ -596,13 +559,38 @@ aside.sidebar.open {
   border-top: 1px solid var(--hairline);
 }
 
+.ios-row-label,
+.field-label {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.ios-field,
+.select-input,
+.text-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-size: 0.8rem;
+  letter-spacing: -0.01em;
+  outline: none;
+}
+.ios-field option,
+.select-input option {
+  background: #0b172c;
+  color: #ffffff;
+}
+
 .sync-row,
 .account-card {
   padding: 9px 11px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
   background: var(--card-bg);
   border: 1px solid var(--hairline);
   border-radius: 15px;
@@ -620,7 +608,7 @@ aside.sidebar.open {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 150px;
+  max-width: 140px;
 }
 .sync-sub,
 .account-sub {
@@ -637,12 +625,11 @@ aside.sidebar.open {
   background: rgba(56, 189, 248, 0.2);
   border: 1px solid var(--hairline-bright);
   color: var(--sky-ice);
-  padding: 5px 11px;
+  padding: 5px 10px;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
-  flex-shrink: 0;
   transition: all 0.2s var(--spring);
 }
 .btn-sync:hover {
@@ -654,26 +641,21 @@ aside.sidebar.open {
    MAIN WORKSPACE & TOP BAR
    ============================================================ */
 .main-stage {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1;
   width: 100%;
-  height: 100%;
   display: flex;
   flex-direction: column;
+  height: 100%;
   position: relative;
   overflow: hidden;
 }
 
 header.top-bar,
 .topbar {
-  width: 100%;
-  padding: 14px 18px 8px;
+  padding: 14px 16px 8px;
   display: flex;
-  flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-shrink: 0;
   z-index: 10;
 }
 
@@ -681,15 +663,12 @@ header.top-bar,
 .icon-btn {
   width: 34px;
   height: 34px;
-  flex-shrink: 0;
   border-radius: 50%;
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
-  color: var(--sky-ice);
-  font-size: 1rem;
-  line-height: 1;
-  display: inline-flex;
+  color: #1e81d1;
+  display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
@@ -718,11 +697,9 @@ header.top-bar,
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38), var(--specular);
   padding: 6px 14px;
   border-radius: 999px;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
-  white-space: nowrap;
-  flex-shrink: 0;
   transition: transform 0.25s var(--spring), border-color 0.25s ease;
 }
 .dynamic-island:hover,
@@ -743,7 +720,7 @@ header.top-bar,
 }
 .island-status,
 .status-label {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
   font-size: 0.72rem;
@@ -766,7 +743,6 @@ header.top-bar,
 .chip-btn {
   height: 34px;
   padding: 0 12px;
-  flex-shrink: 0;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
@@ -775,10 +751,9 @@ header.top-bar,
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: -0.01em;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
-  white-space: nowrap;
   cursor: pointer;
   transition: all 0.24s var(--spring);
 }
@@ -800,9 +775,7 @@ header.top-bar,
    HERO SCREEN & LARGE METALLIC PAINT LOGO
    ============================================================ */
 .stage-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
+  flex: 1;
   overflow-y: auto;
   padding: 8px 18px 16px;
   display: flex;
@@ -1292,14 +1265,11 @@ header.top-bar,
    ============================================================ */
 .bottom-dock,
 .composer-dock {
-  width: 100%;
-  padding: 6px 18px 18px;
+  padding: 6px 16px 18px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
-  z-index: 10;
 }
 
 .voice-strands-bar {
@@ -1385,11 +1355,6 @@ header.top-bar,
 }
 .attachment-thumb.visible {
   display: block;
-}
-
-.attachment-doc-icon {
-  font-size: 1.2rem;
-  flex-shrink: 0;
 }
 
 .attachment-text-group {
@@ -1798,13 +1763,13 @@ header.top-bar,
 }
 
 /* ============================================================
-   AUTH MODAL (HIDDEN BY DEFAULT UNTIL .open IS ADDED)
+   AUTH MODAL
    ============================================================ */
 .modal-overlay,
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 16, 0.68);
+  background: rgba(2, 6, 16, 0.65);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   display: none;
@@ -1822,7 +1787,7 @@ header.top-bar,
 .modal-card {
   width: 100%;
   max-width: 360px;
-  background: rgba(12, 24, 46, 0.94);
+  background: rgba(12, 24, 46, 0.92);
   border: 1px solid var(--hairline-bright);
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.7), var(--specular);
   border-radius: 28px;

@@ -115,7 +115,8 @@ const appState = {
   isGenerating: false,
   thinkingMode: false,
   attachedFile: null,
-  voiceActive: false
+  voiceActive: false,
+  deployedTunnelUrl: ""
 };
 
 let promptBarApi = null;
@@ -2699,17 +2700,168 @@ async function initFirebaseSafely() {
 }
 
 async function checkBackendHealth() {
-  const base = $("tunnelUrl")?.value.trim().replace(/\/+$/, "");
-  if (!base) return;
+  const base = (appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
+  if (!base) {
+    $("statusDot")?.classList.add("offline");
+    if ($("statusText")) $("statusText").textContent = "Offline";
+    return false;
+  }
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) throw new Error();
-    $("statusDot").classList.remove("offline");
-    $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
+    $("statusDot")?.classList.remove("offline");
+    if ($("statusText")) $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
+    return true;
   } catch {
-    $("statusDot").classList.add("offline");
-    $("statusText").textContent = "Offline";
+    $("statusDot")?.classList.add("offline");
+    if ($("statusText")) $("statusText").textContent = "Offline";
+    return false;
   }
+}
+
+async function deployTunnelSignal() {
+  const inputEl = $("tunnelUrl");
+  const rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    inputEl?.focus();
+    return;
+  }
+
+  inputEl.value = rawUrl;
+  localStorage.setItem(URL_KEY, rawUrl);
+  appState.deployedTunnelUrl = rawUrl;
+
+  window.dispatchEvent(
+    new CustomEvent("tesseract:deploy-url", { detail: { url: rawUrl } })
+  );
+
+  await checkBackendHealth();
+}
+
+function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
+  if (!btnEl) return;
+  const TAP_MS = 220;
+  const HIT_PAD = 10;
+  const EASE_OUT = t => 1 - Math.pow(1 - t, 3);
+
+  let phase = "idle";
+  let inputKind = null;
+  let pointerId = null;
+  let startTime = 0;
+  let rect = null;
+  let rafId = 0;
+  let p = 0;
+  let completeTimer = 0;
+  let resetTimer = 0;
+
+  const measure = () => {
+    btnEl.style.setProperty("--hb-w", `${btnEl.offsetWidth}px`);
+    btnEl.style.setProperty("--hb-h", `${btnEl.offsetHeight}px`);
+  };
+  measure();
+  new ResizeObserver(measure).observe(btnEl);
+
+  const setPhase = (next, kind = null) => {
+    phase = next;
+    inputKind = kind;
+    btnEl.setAttribute("data-phase", next);
+    if (kind) btnEl.setAttribute("data-input", kind);
+    else btnEl.removeAttribute("data-input");
+  };
+
+  const clearTimers = () => {
+    clearTimeout(completeTimer);
+    clearTimeout(resetTimer);
+  };
+
+  const drive = (to, duration, ease, doneCb) => {
+    cancelAnimationFrame(rafId);
+    const from = p;
+    const t0 = performance.now();
+    const step = now => {
+      const t = duration > 0 ? Math.min(1, (now - t0) / duration) : 1;
+      p = from + (to - from) * ease(t);
+      btnEl.style.setProperty("--hb-p", p.toFixed(4));
+      if (t < 1) {
+        rafId = requestAnimationFrame(step);
+      } else {
+        rafId = 0;
+        doneCb?.();
+      }
+    };
+    rafId = requestAnimationFrame(step);
+  };
+
+  const finishHold = () => {
+    if (phase !== "holding") return;
+    clearTimers();
+    setPhase("done", inputKind);
+    onComplete?.();
+    if (resetAfter > 0) {
+      resetTimer = setTimeout(() => {
+        setPhase("idle");
+        drive(0, releaseTime, EASE_OUT);
+      }, resetAfter);
+    }
+  };
+
+  const begin = kind => {
+    if (btnEl.disabled || phase !== "idle") return;
+    startTime = performance.now();
+    rect = btnEl.getBoundingClientRect();
+    setPhase("holding", kind);
+    drive(1, holdTime, t => t, finishHold);
+    completeTimer = setTimeout(finishHold, holdTime + 80);
+  };
+
+  const cancelOrTap = ({ drifted = false } = {}) => {
+    if (phase !== "holding") return;
+    clearTimers();
+    const heldMs = performance.now() - startTime;
+    setPhase("idle");
+    drive(0, releaseTime, EASE_OUT);
+    if (!drifted && heldMs < TAP_MS) {
+      setPhase("done", inputKind);
+      onComplete?.();
+      resetTimer = setTimeout(() => {
+        setPhase("idle");
+        drive(0, releaseTime, EASE_OUT);
+      }, resetAfter);
+    }
+  };
+
+  btnEl.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || !e.isPrimary || pointerId !== null) return;
+    pointerId = e.pointerId;
+    try { btnEl.setPointerCapture(pointerId); } catch {}
+    begin("pointer");
+  });
+
+  const releasePointer = (e, drifted = false) => {
+    if (e.pointerId !== pointerId) return;
+    pointerId = null;
+    try {
+      if (btnEl.hasPointerCapture(e.pointerId)) btnEl.releasePointerCapture(e.pointerId);
+    } catch {}
+    cancelOrTap({ drifted });
+  };
+
+  btnEl.addEventListener("pointermove", e => {
+    if (e.pointerId !== pointerId || !rect) return;
+    const out =
+      e.clientX < rect.left - HIT_PAD ||
+      e.clientX > rect.right + HIT_PAD ||
+      e.clientY < rect.top - HIT_PAD ||
+      e.clientY > rect.bottom + HIT_PAD;
+    if (out) releasePointer(e, true);
+  });
+
+  btnEl.addEventListener("pointerup", e => releasePointer(e, false));
+  btnEl.addEventListener("pointercancel", e => releasePointer(e, true));
+  btnEl.addEventListener("lostpointercapture", e => releasePointer(e, true));
+  btnEl.addEventListener("pointerleave", e => {
+    if (e.pointerType !== "touch") releasePointer(e, true);
+  });
 }
 
 function renderHistory() {
@@ -2923,7 +3075,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   let serverLatency = null;
 
   try {
-    const base = $("tunnelUrl").value.trim().replace(/\/+$/, "");
+    const base = (appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
     const apiMessages = sess.messages.map((m, i) => ({
       role: m.role,
       content: i === sess.messages.length - 1 && m.role === "user" ? payloadContent : (m.payloadOverride || m.content)
@@ -3008,7 +3160,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     const isAborted = err.name === "AbortError";
     const fallbackMsg = isAborted
       ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Generation stopped.")
-      : `Connection interrupted (${err.message}). Check your Colab tunnel URL in the sidebar.`;
+      : `Connection interrupted (${err.message}). Paste your Colab tunnel URL and click or hold Deploy in the sidebar.`;
 
     sess.messages.push({
       role: "assistant",
@@ -3030,158 +3182,6 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 }
 
 function bindEvents() {
-  async function deployTunnelSignal() {
-  const inputEl = $("tunnelUrl");
-  const statusEl = $("deployStatusMsg");
-  const rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
-
-  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
-    if (statusEl) statusEl.textContent = "Enter a valid URL first";
-    inputEl?.focus();
-    return;
-  }
-
-  inputEl.value = rawUrl;
-  localStorage.setItem(URL_KEY, rawUrl);
-  appState.deployedTunnelUrl = rawUrl;
-  if (statusEl) statusEl.textContent = "Connecting…";
-
-  window.dispatchEvent(
-    new CustomEvent("tesseract:deploy-url", { detail: { url: rawUrl } })
-  );
-
-  const isOnline = await checkBackendHealth();
-  if (statusEl) {
-    statusEl.textContent = isOnline ? "Linked to LLM" : "Saved (check Colab)";
-  }
-}
-
-function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
-  if (!btnEl) return;
-  const TAP_MS = 220;
-  const HIT_PAD = 10;
-  const EASE_OUT = t => 1 - Math.pow(1 - t, 3);
-
-  let phase = "idle";
-  let inputKind = null;
-  let pointerId = null;
-  let startTime = 0;
-  let rect = null;
-  let rafId = 0;
-  let p = 0;
-  let completeTimer = 0;
-  let resetTimer = 0;
-
-  const measure = () => {
-    btnEl.style.setProperty("--hb-w", `${btnEl.offsetWidth}px`);
-    btnEl.style.setProperty("--hb-h", `${btnEl.offsetHeight}px`);
-  };
-  measure();
-  new ResizeObserver(measure).observe(btnEl);
-
-  const setPhase = (next, kind = null) => {
-    phase = next;
-    inputKind = kind;
-    btnEl.setAttribute("data-phase", next);
-    if (kind) btnEl.setAttribute("data-input", kind);
-    else btnEl.removeAttribute("data-input");
-  };
-
-  const clearTimers = () => {
-    clearTimeout(completeTimer);
-    clearTimeout(resetTimer);
-  };
-
-  const drive = (to, duration, ease, doneCb) => {
-    cancelAnimationFrame(rafId);
-    const from = p;
-    const t0 = performance.now();
-    const step = now => {
-      const t = duration > 0 ? Math.min(1, (now - t0) / duration) : 1;
-      p = from + (to - from) * ease(t);
-      btnEl.style.setProperty("--hb-p", p.toFixed(4));
-      if (t < 1) {
-        rafId = requestAnimationFrame(step);
-      } else {
-        rafId = 0;
-        doneCb?.();
-      }
-    };
-    rafId = requestAnimationFrame(step);
-  };
-
-  const finishHold = () => {
-    if (phase !== "holding") return;
-    clearTimers();
-    setPhase("done", inputKind);
-    onComplete?.();
-    if (resetAfter > 0) {
-      resetTimer = setTimeout(() => {
-        setPhase("idle");
-        drive(0, releaseTime, EASE_OUT);
-      }, resetAfter);
-    }
-  };
-
-  const begin = kind => {
-    if (btnEl.disabled || phase !== "idle") return;
-    startTime = performance.now();
-    rect = btnEl.getBoundingClientRect();
-    setPhase("holding", kind);
-    drive(1, holdTime, t => t, finishHold);
-    completeTimer = setTimeout(finishHold, holdTime + 80);
-  };
-
-  const cancelOrTap = ({ drifted = false } = {}) => {
-    if (phase !== "holding") return;
-    clearTimers();
-    const heldMs = performance.now() - startTime;
-    setPhase("idle");
-    drive(0, releaseTime, EASE_OUT);
-    if (!drifted && heldMs < TAP_MS) {
-      // Quick click/tap also triggers Deploy for snappy desktop use
-      setPhase("done", inputKind);
-      onComplete?.();
-      resetTimer = setTimeout(() => {
-        setPhase("idle");
-        drive(0, releaseTime, EASE_OUT);
-      }, resetAfter);
-    }
-  };
-
-  btnEl.addEventListener("pointerdown", e => {
-    if (e.button !== 0 || !e.isPrimary || pointerId !== null) return;
-    pointerId = e.pointerId;
-    try { btnEl.setPointerCapture(pointerId); } catch {}
-    begin("pointer");
-  });
-
-  const releasePointer = (e, drifted = false) => {
-    if (e.pointerId !== pointerId) return;
-    pointerId = null;
-    try {
-      if (btnEl.hasPointerCapture(e.pointerId)) btnEl.releasePointerCapture(e.pointerId);
-    } catch {}
-    cancelOrTap({ drifted });
-  };
-
-  btnEl.addEventListener("pointermove", e => {
-    if (e.pointerId !== pointerId || !rect) return;
-    const out =
-      e.clientX < rect.left - HIT_PAD ||
-      e.clientX > rect.right + HIT_PAD ||
-      e.clientY < rect.top - HIT_PAD ||
-      e.clientY > rect.bottom + HIT_PAD;
-    if (out) releasePointer(e, true);
-  });
-
-  btnEl.addEventListener("pointerup", e => releasePointer(e, false));
-  btnEl.addEventListener("pointercancel", e => releasePointer(e, true));
-  btnEl.addEventListener("lostpointercapture", e => releasePointer(e, true));
-  btnEl.addEventListener("pointerleave", e => {
-    if (e.pointerType !== "touch") releasePointer(e, true);
-  });
-}
   $("menuToggleBtn").onclick = () => {
     if ($("sidebar").classList.contains("open")) closeDrawer();
     else openDrawer();
@@ -3194,28 +3194,26 @@ function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter
   $("removeFileBtn").onclick = clearAttachedFile;
 
   $("tunnelUrl").addEventListener("input", e => {
-  const val = e.target.value.trim();
-  localStorage.setItem(URL_KEY, val);
-  if ($("deployStatusMsg")) {
-    $("deployStatusMsg").textContent = val ? "Click/hold Deploy" : "Ready";
-  }
-});
+    const val = e.target.value.trim();
+    localStorage.setItem(URL_KEY, val);
+  });
 
-$("tunnelUrl").addEventListener("keydown", e => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    deployTunnelSignal();
-  }
-});
+  $("tunnelUrl").addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      deployTunnelSignal();
+    }
+  });
 
-attachHoldButton($("deployTunnelBtn"), {
-  holdTime: 700,
-  releaseTime: 200,
-  resetAfter: 1200,
-  onComplete: () => {
-    deployTunnelSignal();
-  }
-});
+  attachHoldButton($("deployTunnelBtn"), {
+    holdTime: 700,
+    releaseTime: 200,
+    resetAfter: 1200,
+    onComplete: () => {
+      deployTunnelSignal();
+    }
+  });
+
   $("personaSelect").onchange = e => {
     const s = getActiveSession();
     if (s) { s.persona = e.target.value; persistSession(s); }
@@ -3253,9 +3251,15 @@ attachHoldButton($("deployTunnelBtn"), {
 function init() {
   const tunnelEl = $("tunnelUrl");
   if (tunnelEl) {
-    const savedUrl = localStorage.getItem(URL_KEY);
-    if (savedUrl) tunnelEl.value = savedUrl;
-    else localStorage.setItem(URL_KEY, tunnelEl.value.trim());
+    const savedUrl = (localStorage.getItem(URL_KEY) || "").trim().replace(/\/+$/, "");
+    if (savedUrl) {
+      tunnelEl.value = savedUrl;
+      appState.deployedTunnelUrl = savedUrl;
+    } else {
+      const initialVal = tunnelEl.value.trim().replace(/\/+$/, "");
+      localStorage.setItem(URL_KEY, initialVal);
+      appState.deployedTunnelUrl = initialVal;
+    }
   }
   closeDrawer();
 

@@ -9,89 +9,91 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="glowCursorMount" class="glow-cursor" aria-hidden="true"></div>
+  <div id="glowCursorMount" class="glow-cursor bg-glow" aria-hidden="true"></div>
   <div id="drawerBackdrop" class="drawer-backdrop"></div>
 
   <div class="app-shell">
     <!-- Left Sidebar Drawer -->
     <aside class="sidebar" id="sidebar" aria-label="Sidebar">
-      <div class="sidebar-header">
-        <div class="brand-lockup">
-          <img src="./logo.png" alt="TESSERACT" class="brand-mini-logo" />
-          <span class="brand-name">TESSERACT</span>
-        </div>
-        <button type="button" id="closeDrawerBtn" class="icon-btn" aria-label="Close sidebar" title="Close">
-          &times;
-        </button>
-      </div>
-
-      <button type="button" id="newChatBtn" class="btn-new-chat">+ New Thread</button>
-
-      <div class="history-list" id="historyList"></div>
-
-      <div class="sidebar-footer">
-        <div class="sidebar-section">
-          <label class="field-label" for="personaSelect">PERSONA</label>
-          <select id="personaSelect" class="select-input">
-            <option value="default">Default Companion</option>
-            <option value="coder">Code Architect</option>
-            <option value="tutor">CSE Tutor</option>
-            <option value="concise">Ultra Concise</option>
-          </select>
+      <div class="sidebar-inner">
+        <div class="sidebar-header">
+          <div class="brand-lockup">
+            <img src="./logo.png" alt="TESSERACT" class="brand-mini-logo" />
+            <span class="brand-name">TESSERACT</span>
+          </div>
+          <button type="button" id="closeDrawerBtn" class="icon-btn" aria-label="Close sidebar" title="Close">
+            &times;
+          </button>
         </div>
 
-        <div class="sidebar-section">
-          <label class="field-label" for="tunnelUrl">COLAB TUNNEL URL</label>
-          <input
-            type="url"
-            id="tunnelUrl"
-            class="text-input"
-            placeholder="https://xxxx.trycloudflare.com"
-            autocomplete="off"
-          />
+        <button type="button" id="newChatBtn" class="btn-new-chat">+ New Thread</button>
 
-          <div class="deploy-action-row">
-            <button
-              type="button"
-              id="deployTunnelBtn"
-              class="hold-button hold-button--sm deploy-hold-btn"
-              data-phase="idle"
-              data-direction="right"
-              data-glow="true"
-              aria-describedby="deployHoldHint"
-              style="--hb-radius: 10px; --hb-bg: #122038; --hb-fill: #38bdf8; --hb-text: #e0f2fe; --hb-fill-text: #030812; --hb-hold: 700ms; --hb-cycles: 0.7; --hb-release: 200ms; --hb-press: 0.97; --hb-wave: 5px;"
-            >
-              <span class="hold-button__pulse" aria-hidden="true"></span>
-              <span class="hold-button__label">
-                <span class="hold-button__idle">Deploy</span>
-                <span class="hold-button__done">Deployed</span>
-              </span>
-              <span class="hold-button__clip" aria-hidden="true">
-                <span class="hold-button__fill">
-                  <span class="hold-button__label hold-button__label--fill">
-                    <span class="hold-button__idle">Deploy</span>
-                    <span class="hold-button__done">Deployed</span>
+        <div class="history-list" id="historyList"></div>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-section">
+            <label class="field-label" for="personaSelect">PERSONA</label>
+            <select id="personaSelect" class="select-input">
+              <option value="default">Default Companion</option>
+              <option value="coder">Code Architect</option>
+              <option value="tutor">CSE Tutor</option>
+              <option value="concise">Ultra Concise</option>
+            </select>
+          </div>
+
+          <div class="sidebar-section">
+            <label class="field-label" for="tunnelUrl">COLAB TUNNEL URL</label>
+            <input
+              type="url"
+              id="tunnelUrl"
+              class="text-input"
+              placeholder="https://xxxx.trycloudflare.com"
+              autocomplete="off"
+            />
+
+            <div class="deploy-action-row">
+              <button
+                type="button"
+                id="deployTunnelBtn"
+                name="deployTunnelBtn"
+                class="hold-button hold-button--sm deploy-hold-btn"
+                data-phase="idle"
+                data-direction="right"
+                data-glow="true"
+                aria-describedby="deployHoldHint"
+                style="--hb-radius: 10px; --hb-bg: #122038; --hb-fill: #38bdf8; --hb-text: #e0f2fe; --hb-fill-text: #030812; --hb-hold: 700ms; --hb-cycles: 0.7; --hb-release: 200ms; --hb-press: 0.97; --hb-wave: 5px;"
+              >
+                <span class="hold-button__pulse" aria-hidden="true"></span>
+                <span class="hold-button__label">
+                  <span class="hold-button__idle">Deploy</span>
+                  <span class="hold-button__done">Deployed</span>
+                </span>
+                <span class="hold-button__clip" aria-hidden="true">
+                  <span class="hold-button__fill">
+                    <span class="hold-button__label hold-button__label--fill">
+                      <span class="hold-button__idle">Deploy</span>
+                      <span class="hold-button__done">Deployed</span>
+                    </span>
+                  </span>
+                  <span class="hold-button__crest" aria-hidden="true">
+                    <span class="hold-button__label hold-button__label--fill">
+                      <span class="hold-button__idle">Deploy</span>
+                      <span class="hold-button__done">Deployed</span>
+                    </span>
                   </span>
                 </span>
-                <span class="hold-button__crest" aria-hidden="true">
-                  <span class="hold-button__label hold-button__label--fill">
-                    <span class="hold-button__idle">Deploy</span>
-                    <span class="hold-button__done">Deployed</span>
-                  </span>
-                </span>
-              </span>
-              <span id="deployHoldHint" class="hold-button__sr">Press and hold to deploy tunnel URL</span>
-            </button>
-            <span id="deployStatusMsg" class="deploy-status-msg">Ready</span>
+                <span id="deployHoldHint" class="hold-button__sr">Press and hold Deploy to connect tunnel URL</span>
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div class="account-card">
-          <div class="account-meta">
-            <div id="userEmailDisplay" class="account-name">Guest Mode</div>
-            <div id="syncStatusDisplay" class="account-sub offline">Local Storage</div>
+          <div class="account-card">
+            <div class="account-meta">
+              <div id="userEmailDisplay" class="account-name">Guest Mode</div>
+              <div id="syncStatusDisplay" class="account-sub offline">Local Storage</div>
+            </div>
+            <button type="button" id="authActionBtn" class="btn-sync">Sync</button>
           </div>
-          <button type="button" id="authActionBtn" class="btn-sync">Sync</button>
         </div>
       </div>
     </aside>
@@ -163,11 +165,11 @@
         <div class="attachment-tray" id="attachmentTray">
           <img id="attachmentThumb" class="attachment-thumb" alt="Attachment preview" />
           <span id="attachmentDocIcon" class="attachment-doc-icon">&#128196;</span>
-          <div class="attachment-info">
+          <div class="attachment-text-group">
             <div id="attachmentName" class="attachment-name"></div>
             <div id="attachmentMeta" class="attachment-meta"></div>
           </div>
-          <button type="button" id="removeFileBtn" class="icon-btn" aria-label="Remove attachment">&times;</button>
+          <button type="button" id="removeFileBtn" class="btn-remove-file" aria-label="Remove attachment">&times;</button>
         </div>
 
         <!-- Voice Strands Visualizer -->
@@ -182,16 +184,16 @@
     </main>
   </div>
 
-  <!-- Firebase Auth Modal -->
+  <!-- Cloud Sync Modal -->
   <div class="modal-backdrop" id="authModal">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Cloud Sync</h3>
-        <button type="button" id="closeAuthModal" class="icon-btn">&times;</button>
+        <button type="button" id="closeAuthModal" class="modal-close">&times;</button>
       </div>
       <p class="modal-desc">Sign in to sync your TESSERACT threads across devices.</p>
-      <input type="email" id="authEmail" class="text-input" placeholder="Email address" />
-      <input type="password" id="authPassword" class="text-input" placeholder="Password" />
+      <input type="email" id="authEmail" class="modal-input" placeholder="Email address" />
+      <input type="password" id="authPassword" class="modal-input" placeholder="Password" />
       <div id="authError" class="auth-error"></div>
       <div class="modal-actions">
         <button type="button" id="loginBtn" class="btn-primary">Sign In</button>
