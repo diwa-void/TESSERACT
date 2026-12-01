@@ -387,7 +387,7 @@ header.top-bar {
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
-  color: #ffffff;
+  color: #1e81d1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -532,22 +532,6 @@ header.top-bar {
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.greeting-pill {
-  position: absolute;
-  bottom: -4px;
-  background: rgba(8, 18, 36, 0.9);
-  border: 1px solid var(--hairline-bright);
-  padding: 5px 14px;
-  border-radius: 999px;
-  font-size: 0.74rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--sky-ice);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45), var(--specular);
-  white-space: nowrap;
-  z-index: 2;
 }
 
 .hero-copy {
@@ -701,7 +685,49 @@ header.top-bar {
   background: none;
   padding: 0;
 }
+.code-block-wrap {
+  position: relative;
+  margin: 10px 0;
+  border-radius: 14px;
+  border: 1px solid var(--hairline);
+  background: rgba(3, 8, 18, 0.82);
+  overflow: hidden;
+}
 
+.code-block-wrap pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 36px 12px 12px;
+}
+
+.btn-copy-code {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  z-index: 2;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-bright);
+  background: rgba(14, 28, 54, 0.88);
+  color: var(--sky-ice);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.btn-copy-code:hover {
+  background: var(--sky-bright);
+  color: #041022;
+}
+
+.btn-copy-code.copied {
+  background: rgba(48, 209, 88, 0.24);
+  border-color: rgba(48, 209, 88, 0.6);
+  color: #bbf7d0;
+}
 .assistant-footer {
   display: flex;
   align-items: center;

@@ -26,7 +26,7 @@ const clampNum = (val, min, max) => Math.min(max, Math.max(min, val));
 const $ = id => document.getElementById(id);
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -34,11 +34,61 @@ function escapeHtml(str) {
 }
 
 function formatText(raw) {
-  let safe = escapeHtml(raw);
-  safe = safe.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
+  let safe = escapeHtml(String(raw ?? ""));
+  const codeBlocks = [];
+
+  safe = safe.replace(/```([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(code.replace(/^\n+|\n+$/g, ""));
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
   safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
   safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  return safe.replace(/\n/g, "<br>");
+  safe = safe.replace(/\n/g, "<br>");
+
+  safe = safe.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idxStr) => {
+    const idx = Number(idxStr);
+    const codeContent = codeBlocks[idx] ?? "";
+    return `
+      <div class="code-block-wrap" data-code-idx="${idx}">
+        <button type="button" class="btn-copy-code" data-copy-btn>Copy</button>
+        <pre><code>${codeContent}</code></pre>
+      </div>
+    `;
+  });
+
+  return { html: safe, rawCodeBlocks: codeBlocks };
+}
+
+function attachCopyHandlers(container, rawCodeBlocks = []) {
+  container.querySelectorAll("[data-copy-btn]").forEach(btn => {
+    btn.addEventListener("click", async e => {
+      e.stopPropagation();
+      const wrap = btn.closest(".code-block-wrap");
+      const idx = Number(wrap?.dataset.codeIdx ?? -1);
+      const unescapedText = (rawCodeBlocks[idx] ?? wrap?.querySelector("code")?.textContent ?? "")
+        .replace(/&quot;/g, '"')
+        .replace(/&gt;/g, ">")
+        .replace(/&lt;/g, "<")
+        .replace(/&amp;/g, "&");
+
+      try {
+        await navigator.clipboard.writeText(unescapedText);
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = "Copy";
+          btn.classList.remove("copied");
+        }, 1600);
+      } catch {
+        btn.textContent = "Failed";
+        setTimeout(() => {
+          btn.textContent = "Copy";
+        }, 1400);
+      }
+    });
+  });
 }
 
 function formatBytes(bytes) {
@@ -2727,9 +2777,11 @@ function renderMessages() {
       group.appendChild(settledThought.element);
     }
 
+    const formatted = formatText(m.content);
     const bubble = document.createElement("div");
     bubble.className = "chat-bubble";
-    bubble.innerHTML = formatText(m.content);
+    bubble.innerHTML = formatted.html;
+    attachCopyHandlers(bubble, formatted.rawCodeBlocks);
     group.appendChild(bubble);
 
     if (m.role === "assistant" && idx === sess.messages.length - 1) {
@@ -2762,6 +2814,29 @@ function renderMessages() {
   });
 
   $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+}
+
+function extractStreamDelta(line) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed === "data: [DONE]") return "";
+  const payload = trimmed.startsWith("data:") ? trimmed.slice(5).trim() : trimmed;
+  if (!payload || payload === "[DONE]") return "";
+
+  try {
+    const obj = JSON.parse(payload);
+    if (typeof obj === "string") return obj;
+    return (
+      obj.delta ??
+      obj.token ??
+      obj.content ??
+      obj.reply ??
+      obj.choices?.[0]?.delta?.content ??
+      obj.choices?.[0]?.text ??
+      ""
+    );
+  } catch {
+    return payload;
+  }
 }
 
 async function retryLastMessage() {
@@ -2823,9 +2898,10 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     : [];
 
   const feed = $("chatFeed");
-  const thinkingGroup = document.createElement("div");
-  thinkingGroup.className = "msg-group assistant";
-  thinkingGroup.id = "typingNode";
+  const streamGroup = document.createElement("div");
+  streamGroup.className = "msg-group assistant";
+  streamGroup.id = "typingNode";
+
   const thought = createThoughtLineElement({
     label: appState.thinkingMode ? "Deep thinking…" : "Thinking…",
     doneLabel: "Thought for",
@@ -2833,9 +2909,18 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     working: true,
     showTimer: true
   });
-  thinkingGroup.appendChild(thought.element);
-  feed.appendChild(thinkingGroup);
+  streamGroup.appendChild(thought.element);
+
+  const liveBubble = document.createElement("div");
+  liveBubble.className = "chat-bubble";
+  liveBubble.style.display = "none";
+  streamGroup.appendChild(liveBubble);
+
+  feed.appendChild(streamGroup);
   $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+
+  let accumulatedReply = "";
+  let serverLatency = null;
 
   try {
     const base = $("tunnelUrl").value.trim().replace(/\/+$/, "");
@@ -2849,6 +2934,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
       model: meta.model?.key || "qwen3-1.7b",
       effort: meta.effort || "High",
       thinking: appState.thinkingMode,
+      stream: true,
       max_new_tokens: 512,
       messages: apiMessages
     };
@@ -2866,13 +2952,49 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     });
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const finalElapsed = Number(data.latency_sec) || thought.getElapsed();
+
+    const contentType = res.headers.get("content-type") || "";
+    if (res.body && !contentType.includes("application/json")) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          const delta = extractStreamDelta(line);
+          if (delta) {
+            accumulatedReply += delta;
+            liveBubble.style.display = "block";
+            const formatted = formatText(accumulatedReply);
+            liveBubble.innerHTML = formatted.html;
+            attachCopyHandlers(liveBubble, formatted.rawCodeBlocks);
+            $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+          }
+        }
+      }
+
+      if (buffer.trim()) {
+        const tailDelta = extractStreamDelta(buffer);
+        if (tailDelta) accumulatedReply += tailDelta;
+      }
+    } else {
+      const data = await res.json();
+      accumulatedReply = data.reply ?? "";
+      if (data.latency_sec != null) serverLatency = Number(data.latency_sec);
+    }
+
+    const finalElapsed = serverLatency && !Number.isNaN(serverLatency) ? serverLatency : thought.getElapsed();
     thought.settle(finalElapsed);
 
     sess.messages.push({
       role: "assistant",
-      content: data.reply,
+      content: accumulatedReply || "(Empty response)",
       meta: `${finalElapsed.toFixed(1)}s`,
       thought: {
         elapsedSec: finalElapsed,
@@ -2884,11 +3006,13 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     const elapsed = thought.getElapsed();
     thought.settle(elapsed);
     const isAborted = err.name === "AbortError";
+    const fallbackMsg = isAborted
+      ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Generation stopped.")
+      : `Connection interrupted (${err.message}). Check your Colab tunnel URL in the sidebar.`;
+
     sess.messages.push({
       role: "assistant",
-      content: isAborted
-        ? "Generation stopped."
-        : `Connection interrupted (${err.message}). Check your Colab tunnel URL in the sidebar.`,
+      content: fallbackMsg,
       thought: {
         elapsedSec: elapsed,
         steps: thoughtSteps
