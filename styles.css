@@ -43,12 +43,12 @@
 body {
   background: radial-gradient(circle at 50% 0%, #081832 0%, var(--bg-canvas) 72%);
   color: var(--text-primary);
-  height: 100dvh;
-  width: 100vw;
+  min-height: 100dvh;
+  width: 100%;
   display: flex;
   justify-content: center;
   align-items: center;
-  overflow: hidden;
+  overflow-x: hidden;
   position: relative;
 }
 
@@ -56,10 +56,13 @@ body {
    GLOW CURSOR FULL-SCREEN BACKGROUND (CLEAR & UNBLURRED)
    ============================================================ */
 .glow-cursor {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
   overflow: hidden;
+  z-index: 0;
+  pointer-events: none;
 }
 
 .glow-cursor.bg-glow {
@@ -95,7 +98,7 @@ body {
 
 .deploy-status-msg {
   font-size: 0.74rem;
-  color: var(--muted, #94a3b8);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -331,34 +334,31 @@ body {
 }
 
 /* ============================================================
-   ADAPTIVE 9:16 (MOBILE) & 16:9 (DESKTOP) SHELL
-   (No backdrop-blur so GlowCursor trails stay crisp everywhere)
+   ADAPTIVE RESPONSIVE SHELL
+   (No backdrop-blur on main stage so GlowCursor trails stay crisp)
    ============================================================ */
 .app-shell {
-  aspect-ratio: 9 / 16;
-  width: min(100vw, calc(100dvh * 9 / 16));
-  height: min(100dvh, calc(100vw * 16 / 9));
+  width: min(96vw, 1320px);
+  height: min(92dvh, 860px);
+  min-height: 540px;
   background: var(--shell-bg);
   display: flex;
+  flex-direction: row;
   position: relative;
   overflow: hidden;
   z-index: 1;
   border: 1px solid var(--hairline);
+  border-radius: 30px;
   box-shadow: 0 32px 90px rgba(0, 0, 0, 0.65);
 }
 
-@media (min-width: 860px) and (orientation: landscape) {
+@media (max-width: 720px) {
   .app-shell {
-    aspect-ratio: 16 / 9;
-    width: min(94vw, calc(88dvh * 16 / 9));
-    height: min(88dvh, calc(94vw * 9 / 16));
-    border-radius: 32px;
-  }
-}
-
-@media (max-width: 859px) and (orientation: portrait) {
-  .app-shell {
-    border-radius: 24px;
+    width: 100vw;
+    height: 100dvh;
+    min-height: 100dvh;
+    border-radius: 0;
+    border: none;
   }
 }
 
@@ -366,25 +366,27 @@ body {
    SIDEBAR DRAWER (ALWAYS CLOSED UNTIL OPENED)
    ============================================================ */
 .drawer-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  background: rgba(2, 6, 16, 0.6);
+  background: rgba(2, 6, 16, 0.65);
   z-index: 30;
+  display: none;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.3s var(--fluid);
 }
 .drawer-backdrop.open {
+  display: block;
   opacity: 1;
   pointer-events: auto;
 }
 
 aside.sidebar {
-  position: absolute;
+  position: fixed;
   left: 0;
   top: 0;
   bottom: 0;
-  width: min(276px, 78%);
+  width: min(292px, 82vw);
   background: var(--sidebar-bg);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
@@ -612,31 +614,38 @@ aside.sidebar.open {
    MAIN WORKSPACE & TOP BAR
    ============================================================ */
 .main-stage {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  height: 100%;
   position: relative;
   overflow: hidden;
 }
 
-header.top-bar {
-  padding: 14px 16px 8px;
+header.top-bar,
+.topbar {
+  width: 100%;
+  padding: 14px 18px 8px;
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
   z-index: 10;
 }
 
 .icon-glass-btn {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
-  color: #1e81d1;
+  color: var(--sky-ice);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -657,22 +666,27 @@ header.top-bar {
   transform: rotate(180deg);
 }
 
-.dynamic-island {
+.dynamic-island,
+.status-pill {
   background: rgba(5, 12, 26, 0.84);
   border: 1px solid var(--hairline);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38), var(--specular);
   padding: 6px 14px;
   border-radius: 999px;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: transform 0.25s var(--spring), border-color 0.25s ease;
 }
-.dynamic-island:hover {
+.dynamic-island:hover,
+.status-pill:hover {
   border-color: var(--hairline-bright);
   transform: scale(1.02);
 }
-.island-name {
+.island-name,
+.status-brand {
   font-size: 0.82rem;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -682,8 +696,9 @@ header.top-bar {
   height: 11px;
   background: rgba(255, 255, 255, 0.16);
 }
-.island-status {
-  display: flex;
+.island-status,
+.status-label {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 0.72rem;
@@ -702,9 +717,11 @@ header.top-bar {
   box-shadow: 0 0 8px var(--red-ios);
 }
 
-.think-pill {
+.think-pill,
+.chip-btn {
   height: 34px;
   padding: 0 12px;
+  flex-shrink: 0;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
@@ -713,17 +730,21 @@ header.top-bar {
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: -0.01em;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.24s var(--spring);
 }
-.think-pill:hover {
+.think-pill:hover,
+.chip-btn:hover {
   color: #ffffff;
   background: var(--card-hover);
 }
-.think-pill.active {
+.think-pill.active,
+.chip-btn.active,
+.chip-btn[aria-pressed="true"] {
   background: rgba(56, 189, 248, 0.24);
   border-color: var(--hairline-bright);
   color: #ffffff;
@@ -734,7 +755,9 @@ header.top-bar {
    HERO SCREEN & LARGE METALLIC PAINT LOGO
    ============================================================ */
 .stage-scroll {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
   overflow-y: auto;
   padding: 8px 18px 16px;
   display: flex;
@@ -809,7 +832,8 @@ header.top-bar {
   line-height: 1.4;
 }
 
-.suggestion-pills {
+.suggestion-pills,
+.suggestion-row {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -1221,12 +1245,16 @@ header.top-bar {
 /* ============================================================
    STRANDS VOICE VISUALIZER & ATTACHMENT TRAY
    ============================================================ */
-.bottom-dock {
-  padding: 6px 16px 18px;
+.bottom-dock,
+.composer-dock {
+  width: 100%;
+  padding: 6px 18px 18px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  z-index: 10;
 }
 
 .voice-strands-bar {
@@ -1720,12 +1748,13 @@ header.top-bar {
 }
 
 /* ============================================================
-   AUTH MODAL
+   AUTH MODAL (HIDDEN BY DEFAULT UNTIL .open IS ADDED)
    ============================================================ */
-.modal-overlay {
+.modal-overlay,
+.modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 16, 0.65);
+  background: rgba(2, 6, 16, 0.68);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   display: none;
@@ -1734,14 +1763,16 @@ header.top-bar {
   z-index: 100;
   padding: 20px;
 }
-.modal-overlay.open {
+.modal-overlay.open,
+.modal-backdrop.open {
   display: flex;
 }
 
-.modal-box {
+.modal-box,
+.modal-card {
   width: 100%;
   max-width: 360px;
-  background: rgba(12, 24, 46, 0.92);
+  background: rgba(12, 24, 46, 0.94);
   border: 1px solid var(--hairline-bright);
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.7), var(--specular);
   border-radius: 28px;
@@ -1751,12 +1782,14 @@ header.top-bar {
   gap: 14px;
 }
 
-.modal-header {
+.modal-header,
+.modal-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
-.modal-header h3 {
+.modal-header h3,
+.modal-head h3 {
   font-size: 1.05rem;
   font-weight: 600;
 }
@@ -1789,7 +1822,8 @@ header.top-bar {
   border-color: var(--sky-bright);
 }
 
-.modal-error {
+.modal-error,
+.auth-error {
   color: var(--red-ios);
   font-size: 0.76rem;
   min-height: 14px;
@@ -1801,7 +1835,8 @@ header.top-bar {
   margin-top: 2px;
 }
 
-.btn-modal-primary {
+.btn-modal-primary,
+.btn-primary {
   flex: 1;
   padding: 11px;
   border-radius: 14px;
@@ -1812,7 +1847,8 @@ header.top-bar {
   cursor: pointer;
 }
 
-.btn-modal-secondary {
+.btn-modal-secondary,
+.btn-secondary {
   flex: 1;
   padding: 11px;
   border-radius: 14px;
