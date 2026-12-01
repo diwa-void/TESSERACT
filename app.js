@@ -125,210 +125,143 @@ let recognitionInstance = null;
 let activeAbortController = null;
 
 /* ============================================================
-   1. GLOW CURSOR BACKGROUND (WEBGL2 + 2D FALLBACK)
+   1. AURORA BACKGROUND (WEBGL2 + 2D FALLBACK)
    ============================================================ */
-const GC_VERTEX = `#version 300 es
-in vec2 aPosition;
-uniform vec2 uTexel;
-out vec2 vUv, vL, vR, vT, vB;
+const AURORA_VERTEX = `#version 300 es
+in vec2 position;
 void main() {
-  vUv = aPosition * 0.5 + 0.5;
-  vL = vUv - vec2(uTexel.x, 0.0);
-  vR = vUv + vec2(uTexel.x, 0.0);
-  vT = vUv + vec2(0.0, uTexel.y);
-  vB = vUv - vec2(0.0, uTexel.y);
-  gl_Position = vec4(aPosition, 0.0, 1.0);
+  gl_Position = vec4(position, 0.0, 1.0);
 }`;
 
-const GC_HEAD = `#version 300 es
+const AURORA_FRAGMENT = `#version 300 es
 precision highp float;
-precision highp sampler2D;
-in vec2 vUv, vL, vR, vT, vB;
-out vec4 outColor;
-`;
 
-const GC_SPLAT = `${GC_HEAD}
-uniform sampler2D uTarget;
-uniform float uAspect, uRadius, uWide, uMode, uStrength;
-uniform vec2 uA, uB;
-uniform vec3 uValue;
-float erfApprox(float x) {
-  float x2 = x * x;
-  float a = 0.147;
-  return sign(x) * sqrt(1.0 - exp(-x2 * (1.2732395 + a * x2) / (1.0 + a * x2)));
+uniform float uTime;
+uniform float uAmplitude;
+uniform vec3 uColorStops[3];
+uniform vec2 uResolution;
+uniform float uBlend;
+uniform float uHeight;
+uniform float uGlow;
+uniform float uScale;
+uniform float uBrightness;
+uniform vec2 uMouse;
+
+out vec4 fragColor;
+
+vec3 permute(vec3 x) {
+  return mod(((x * 34.0) + 1.0) * x, 289.0);
 }
-float sweepLine(float along, float lengthVal, float across, float radius) {
-  return exp(-across * across / (radius * radius)) * 0.5 * (erfApprox(along / radius) - erfApprox((along - lengthVal) / radius));
+
+float snoise(vec2 v) {
+  const vec4 C = vec4(
+    0.211324865405187, 0.366025403784439,
+    -0.577350269189626, 0.024390243902439
+  );
+  vec2 i  = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+
+  vec3 p = permute(
+    permute(i.y + vec3(0.0, i1.y, 1.0)) +
+    i.x + vec3(0.0, i1.x, 1.0)
+  );
+
+  vec3 m = max(
+    0.5 - vec3(
+      dot(x0, x0),
+      dot(x12.xy, x12.xy),
+      dot(x12.zw, x12.zw)
+    ),
+    0.0
+  );
+  m = m * m;
+  m = m * m;
+
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+
+  vec3 g;
+  g.x  = a0.x  * x0.x  + h.x  * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
 }
-void main() {
-  vec2 p = vec2(vUv.x * uAspect, vUv.y);
-  vec2 a = vec2(uA.x * uAspect, uA.y);
-  vec2 ab = vec2(uB.x * uAspect, uB.y) - a;
-  float len = length(ab);
-  vec2 dir = len > 1e-6 ? ab / len : vec2(1.0, 0.0);
-  vec2 ap = p - a;
-  vec3 base = texture(uTarget, vUv).xyz;
-  if (uMode > 1.5) {
-    float along = dot(ap, dir);
-    float across = dot(ap, vec2(-dir.y, dir.x));
-    if (uMode > 2.5) {
-      outColor = vec4(mix(base, uValue, sweepLine(along, len, across, uRadius) * uStrength), 1.0);
-      return;
-    }
-    outColor = vec4(base + vec3(uValue.xy * sweepLine(along, len, across, uRadius), uValue.z * sweepLine(along, len, across, uWide)), 1.0);
-    return;
-  }
-  float h = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
-  vec2 d = ap - ab * h;
-  float r2 = dot(d, d);
-  float falloff = exp(-r2 / (uRadius * uRadius));
-  float wide = exp(-r2 / (uWide * uWide));
-  vec3 result = uMode > 0.5 ? mix(base, uValue, falloff * uStrength) : base + vec3(uValue.xy * falloff, uValue.z * wide);
-  outColor = vec4(result, 1.0);
-}`;
 
-const GC_ADVECT = `${GC_HEAD}
-uniform sampler2D uVelocity, uSource;
-uniform vec2 uVelocityTexel;
-uniform float uDt;
-uniform vec4 uDecay;
-void main() {
-  vec2 coord = vUv - uDt * texture(uVelocity, vUv).xy * uVelocityTexel;
-  outColor = texture(uSource, coord) * uDecay;
-}`;
-
-const GC_MACCORMACK = `${GC_HEAD}
-uniform sampler2D uVelocity, uSource, uForward, uBack;
-uniform vec2 uVelocityTexel, uSourceTexel;
-uniform float uDt;
-uniform vec4 uDecay;
-void main() {
-  vec2 coord = vUv - uDt * texture(uVelocity, vUv).xy * uVelocityTexel;
-  vec4 corrected = texture(uForward, vUv) + 0.5 * (texture(uSource, vUv) - texture(uBack, vUv));
-  vec2 base = (floor(coord / uSourceTexel - 0.5) + 0.5) * uSourceTexel;
-  vec4 a = texture(uSource, base);
-  vec4 b = texture(uSource, base + vec2(uSourceTexel.x, 0.0));
-  vec4 c = texture(uSource, base + vec2(0.0, uSourceTexel.y));
-  vec4 d = texture(uSource, base + uSourceTexel);
-  outColor = clamp(corrected, min(min(a, b), min(c, d)), max(max(a, b), max(c, d))) * uDecay;
-}`;
-
-const GC_DIVERGENCE = `${GC_HEAD}
-uniform sampler2D uVelocity;
-void main() {
-  float left = texture(uVelocity, vL).x;
-  float right = texture(uVelocity, vR).x;
-  float top = texture(uVelocity, vT).y;
-  float bottom = texture(uVelocity, vB).y;
-  vec2 center = texture(uVelocity, vUv).xy;
-  if (vL.x < 0.0) left = -center.x;
-  if (vR.x > 1.0) right = -center.x;
-  if (vT.y > 1.0) top = -center.y;
-  if (vB.y < 0.0) bottom = -center.y;
-  outColor = vec4(0.5 * (right - left + top - bottom), 0.0, 0.0, 1.0);
-}`;
-
-const GC_SCALE = `${GC_HEAD}
-uniform sampler2D uSource;
-uniform float uValue;
-void main() { outColor = texture(uSource, vUv) * uValue; }`;
-
-const GC_PRESSURE = `${GC_HEAD}
-uniform sampler2D uPressure, uDivergence;
-void main() {
-  float sum = texture(uPressure, vL).x + texture(uPressure, vR).x + texture(uPressure, vT).x + texture(uPressure, vB).x - texture(uDivergence, vUv).x;
-  outColor = vec4(sum * 0.25, 0.0, 0.0, 1.0);
-}`;
-
-const GC_GRADIENT = `${GC_HEAD}
-uniform sampler2D uPressure, uVelocity;
-void main() {
-  vec2 grad = vec2(texture(uPressure, vR).x - texture(uPressure, vL).x, texture(uPressure, vT).x - texture(uPressure, vB).x);
-  outColor = vec4(texture(uVelocity, vUv).xy - grad, 0.0, 1.0);
-}`;
-
-const GC_SHADE = `
-uniform vec3 uColor, uSecondary;
-uniform float uIntensity, uHotspot;
-vec3 shadeDye(vec3 dye) {
-  float energy = max(dye.x, 0.0);
-  float heat = clamp(dye.y, 0.0, energy);
-  float gas = max(dye.z, 0.0);
-  float fresh = heat / max(energy, 0.0001);
-  vec3 tint = mix(uSecondary, uColor, fresh);
-  return (tint * energy + uSecondary * gas + vec3(heat * heat * 0.3 * uHotspot)) * uIntensity;
-}`;
-
-const GC_PREFILTER = `${GC_HEAD}${GC_SHADE}
-uniform sampler2D uDye;
-uniform vec2 uDyeTexel;
-void main() {
-  vec2 o = uDyeTexel * 0.5;
-  vec3 light = shadeDye(texture(uDye, vUv + vec2(-o.x, -o.y)).xyz)
-             + shadeDye(texture(uDye, vUv + vec2(o.x, -o.y)).xyz)
-             + shadeDye(texture(uDye, vUv + vec2(-o.x, o.y)).xyz)
-             + shadeDye(texture(uDye, vUv + vec2(o.x, o.y)).xyz);
-  outColor = vec4(light * 0.25, 1.0);
-}`;
-
-const GC_DOWN = `${GC_HEAD}
-uniform sampler2D uSource;
-uniform vec2 uSourceTexel;
-void main() {
-  vec2 o = uSourceTexel;
-  vec3 c = texture(uSource, vUv).rgb * 4.0
-         + texture(uSource, vUv + vec2(-o.x, -o.y)).rgb
-         + texture(uSource, vUv + vec2(o.x, -o.y)).rgb
-         + texture(uSource, vUv + vec2(-o.x, o.y)).rgb
-         + texture(uSource, vUv + vec2(o.x, o.y)).rgb;
-  outColor = vec4(c / 8.0, 1.0);
-}`;
-
-const GC_UP = `${GC_HEAD}
-uniform sampler2D uSource;
-uniform vec2 uSourceTexel;
-void main() {
-  vec2 o = uSourceTexel;
-  vec3 c = texture(uSource, vUv + vec2(-o.x * 2.0, 0.0)).rgb
-         + texture(uSource, vUv + vec2(o.x * 2.0, 0.0)).rgb
-         + texture(uSource, vUv + vec2(0.0, -o.y * 2.0)).rgb
-         + texture(uSource, vUv + vec2(0.0, o.y * 2.0)).rgb
-         + (texture(uSource, vUv + vec2(-o.x, -o.y)).rgb
-          + texture(uSource, vUv + vec2(o.x, -o.y)).rgb
-          + texture(uSource, vUv + vec2(-o.x, o.y)).rgb
-          + texture(uSource, vUv + vec2(o.x, o.y)).rgb) * 2.0;
-  outColor = vec4(c / 12.0, 1.0);
-}`;
-
-const GC_DISPLAY = `${GC_HEAD}${GC_SHADE}
-uniform sampler2D uDye, uBloom;
-uniform float uGlow, uGrain, uTime;
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-void main() {
-  vec3 dye = texture(uDye, vUv).xyz;
-  vec3 light = shadeDye(dye);
-  vec3 bloom = texture(uBloom, vUv).rgb * uGlow;
-  float edge = smoothstep(0.0, 0.02, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y)));
-  float grain = 1.0 + (hash21(gl_FragCoord.xy + fract(uTime * 13.7) * 97.0) - 0.5) * uGrain * 2.0;
-  vec3 color = (1.0 - exp(-(light + bloom) * grain)) * edge;
-  outColor = vec4(color, max(color.r, max(color.g, color.b)));
-}`;
-
-const GC_QUALITY = {
-  low: { sim: 96, dye: 384 },
-  medium: { sim: 128, dye: 576 },
-  high: { sim: 160, dye: 768 }
+struct ColorStop {
+  vec3 color;
+  float position;
 };
 
-function mountGlowCursor2DFallback(container, canvas) {
+#define COLOR_RAMP(colors, factor, finalColor) {              \
+  int index = 0;                                            \
+  for (int i = 0; i < 2; i++) {                               \
+     ColorStop currentColor = colors[i];                    \
+     bool isInBetween = currentColor.position <= factor;    \
+     index = int(mix(float(index), float(i), float(isInBetween))); \
+  }                                                         \
+  ColorStop currentColor = colors[index];                   \
+  ColorStop nextColor = colors[index + 1];                  \
+  float range = nextColor.position - currentColor.position; \
+  float lerpFactor = (factor - currentColor.position) / max(range, 0.0001); \
+  finalColor = mix(currentColor.color, nextColor.color, clamp(lerpFactor, 0.0, 1.0)); \
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec2 pointerOffset = (uMouse - 0.5) * vec2(0.16, 0.08);
+  vec2 sampleUv = clamp(uv + pointerOffset * 0.35, 0.0, 1.0);
+
+  ColorStop colors[3];
+  colors[0] = ColorStop(uColorStops[0], 0.0);
+  colors[1] = ColorStop(uColorStops[1], 0.5);
+  colors[2] = ColorStop(uColorStops[2], 1.0);
+
+  vec3 rampColor;
+  COLOR_RAMP(colors, sampleUv.x, rampColor);
+
+  float scale = max(uScale, 0.05);
+  float wave = snoise(vec2((uv.x + pointerOffset.x) * 2.0 * scale + uTime * 0.1, uTime * 0.25)) * 0.5 * uAmplitude;
+  wave = exp(wave);
+
+  float topDist = 1.0 - uv.y;
+  float heightScale = max(uHeight, 0.05);
+  float vertical = topDist / heightScale + pointerOffset.y;
+  float height = vertical * 2.0 - wave + 0.2;
+  float intensity = 0.6 * height;
+
+  float midPoint = 0.20;
+  float halfBlend = max(uBlend * 0.5, 0.001);
+  float auroraAlpha = smoothstep(midPoint - halfBlend, midPoint + halfBlend, intensity);
+
+  float bandDist = abs(intensity - midPoint);
+  float glowMask = exp(-bandDist * mix(6.5, 2.2, clamp(uGlow, 0.0, 1.5))) * uGlow;
+
+  vec3 auroraColor = intensity * rampColor * uBrightness;
+  auroraColor += rampColor * glowMask * 0.48 * uBrightness;
+
+  float outAlpha = clamp(auroraAlpha + glowMask * 0.32, 0.0, 1.0);
+  fragColor = vec4(auroraColor * outAlpha, outAlpha);
+}`;
+
+function parseHexRgb(hex) {
+  let h = String(hex || "").trim().replace("#", "");
+  if (h.length === 3) h = h.replace(/./g, c => c + c);
+  const n = parseInt(h.slice(0, 6), 16);
+  if (Number.isNaN(n)) return [0.32, 0.15, 1.0];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function mountAurora2DFallback(container, canvas, settings) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return () => {};
-  const trail = [];
   let raf = 0;
+  let pointerX = 0.5;
 
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -337,119 +270,105 @@ function mountGlowCursor2DFallback(container, canvas) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
 
-  const addPoint = (x, y, burst = false) => {
-    const now = performance.now();
-    trail.push({ x, y, born: now, radius: burst ? 95 : 55 });
-    if (trail.length > 48) trail.shift();
-    if (!raf) raf = requestAnimationFrame(render);
+  const render = now => {
+    const t = now * 0.001 * settings.speed;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    ctx.clearRect(0, 0, w, h);
+
+    const shift = Math.sin(t * 0.4) * 0.12 + (pointerX - 0.5) * 0.15;
+    const bandH = h * Math.min(1, settings.height * 1.45);
+    const grad = ctx.createLinearGradient(w * (0.1 + shift), 0, w * (0.9 + shift), bandH);
+    grad.addColorStop(0, settings.colorStops[0] || "#5227FF");
+    grad.addColorStop(0.5, settings.colorStops[1] || "#3b82f6");
+    grad.addColorStop(1, settings.colorStops[2] || "#5227FF");
+
+    const vMask = ctx.createLinearGradient(0, 0, 0, bandH);
+    vMask.addColorStop(0, `rgba(255,255,255,${Math.min(0.85, 0.65 * settings.brightness)})`);
+    vMask.addColorStop(0.65, "rgba(255,255,255,0.25)");
+    vMask.addColorStop(1, "rgba(255,255,255,0)");
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.9, 0.62 * settings.brightness);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, bandH);
+    ctx.globalCompositeOperation = "destination-in";
+    ctx.fillStyle = vMask;
+    ctx.fillRect(0, 0, w, bandH);
+    ctx.restore();
+
+    raf = requestAnimationFrame(render);
   };
 
-  function render(now) {
-    raf = 0;
-    ctx.clearRect(0, 0, container.clientWidth, container.clientHeight);
-    for (let i = trail.length - 1; i >= 0; i--) {
-      const p = trail[i];
-      const age = (now - p.born) / 1000;
-      if (age > 1.2) {
-        trail.splice(i, 1);
-        continue;
-      }
-      const alpha = (1 - age / 1.2) * 0.45;
-      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.radius * (1 + age * 0.5));
-      g.addColorStop(0, `rgba(56, 189, 248, ${alpha})`);
-      g.addColorStop(0.5, `rgba(129, 140, 248, ${alpha * 0.45})`);
-      g.addColorStop(1, "rgba(0, 0, 0, 0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius * (1 + age * 0.5), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (trail.length) raf = requestAnimationFrame(render);
-  }
-
-  const onMove = e => addPoint(e.clientX, e.clientY, false);
-  const onDown = e => addPoint(e.clientX, e.clientY, true);
-  const onTouch = e => {
-    if (e.touches?.length) addPoint(e.touches[0].clientX, e.touches[0].clientY, e.type === "touchstart");
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    pointerX = clampNum((e.clientX - r.left) / r.width, 0, 1);
   };
 
   window.addEventListener("resize", resize);
   window.addEventListener("pointermove", onMove, { passive: true });
-  window.addEventListener("pointerdown", onDown, { passive: true });
-  window.addEventListener("touchmove", onTouch, { passive: true });
-  window.addEventListener("touchstart", onTouch, { passive: true });
   resize();
+  raf = requestAnimationFrame(render);
 
   return () => {
     cancelAnimationFrame(raf);
     window.removeEventListener("resize", resize);
     window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerdown", onDown);
-    window.removeEventListener("touchmove", onTouch);
-    window.removeEventListener("touchstart", onTouch);
     canvas.remove();
   };
 }
 
-function mountGlowCursor(container, opts = {}) {
+function mountAurora(container, opts = {}) {
   if (!container) return () => {};
+  const settings = {
+    colorStops: Array.isArray(opts.colorStops) && opts.colorStops.length >= 3
+      ? opts.colorStops.slice(0, 3)
+      : ["#5227FF", "#3b82f6", "#5227FF"],
+    amplitude: opts.amplitude ?? 1.3,
+    blend: opts.blend ?? 0.53,
+    height: opts.height ?? 0.54,
+    speed: opts.speed ?? 1,
+    glow: opts.glow ?? 0.7,
+    scale: opts.scale ?? 1.1,
+    brightness: opts.brightness ?? 1.1
+  };
+
   const canvas = document.createElement("canvas");
-  canvas.className = "glow-cursor__canvas";
-  canvas.style.mixBlendMode = opts.blendMode ?? "screen";
+  canvas.className = "aurora-bg__canvas";
   canvas.setAttribute("aria-hidden", "true");
   container.appendChild(canvas);
 
   const gl = canvas.getContext("webgl2", {
     alpha: true,
     premultipliedAlpha: true,
-    antialias: false,
+    antialias: true,
     depth: false,
     stencil: false
   });
-  if (!gl || !gl.getExtension("EXT_color_buffer_float")) {
-    return mountGlowCursor2DFallback(container, canvas);
+  if (!gl) {
+    return mountAurora2DFallback(container, canvas, settings);
   }
 
-  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, GC_VERTEX);
-  if (!vs) return mountGlowCursor2DFallback(container, canvas);
+  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, AURORA_VERTEX);
+  const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, AURORA_FRAGMENT);
+  const program = gl.createProgram();
+  if (!vs || !fs || !program) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (program) gl.deleteProgram(program);
+    return mountAurora2DFallback(container, canvas, settings);
+  }
 
-  const buildPass = fragSrc => {
-    const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-    const prog = gl.createProgram();
-    if (!fs || !prog) return null;
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.bindAttribLocation(prog, 0, "aPosition");
-    gl.linkProgram(prog);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      return null;
-    }
-    const uniforms = {};
-    const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < count; i++) {
-      const info = gl.getActiveUniform(prog, i);
-      if (info) uniforms[info.name] = gl.getUniformLocation(prog, info.name);
-    }
-    return { program: prog, uniforms };
-  };
-
-  const passes = {
-    splat: buildPass(GC_SPLAT),
-    advect: buildPass(GC_ADVECT),
-    maccormack: buildPass(GC_MACCORMACK),
-    divergence: buildPass(GC_DIVERGENCE),
-    scale: buildPass(GC_SCALE),
-    pressure: buildPass(GC_PRESSURE),
-    gradient: buildPass(GC_GRADIENT),
-    prefilter: buildPass(GC_PREFILTER),
-    down: buildPass(GC_DOWN),
-    up: buildPass(GC_UP),
-    display: buildPass(GC_DISPLAY)
-  };
-  if (Object.values(passes).some(p => !p)) {
-    return mountGlowCursor2DFallback(container, canvas);
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.bindAttribLocation(program, 0, "position");
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    return mountAurora2DFallback(container, canvas, settings);
   }
 
   const vao = gl.createVertexArray();
@@ -460,534 +379,108 @@ function mountGlowCursor(container, opts = {}) {
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-  const probe = document.createElement("canvas");
-  probe.width = 1;
-  probe.height = 1;
-  const probeCtx = probe.getContext("2d", { willReadFrequently: true });
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  gl.useProgram(program);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.clearColor(0, 0, 0, 0);
 
-  const settings = {
-    color: String(opts.color ?? "#38bdf8"),
-    secondaryColor: opts.secondaryColor ? String(opts.secondaryColor) : "#818cf8",
-    intensity: Math.max(0, opts.intensity ?? 1.5),
-    trailWidth: clampNum(opts.trailWidth ?? 5, 0.5, 40),
-    linger: clampNum(opts.linger ?? 1.6, 0.1, 10),
-    glow: Math.max(0, opts.glow ?? 1.4),
-    hotspot: Math.max(0, opts.hotspot ?? 0.95),
-    followSpeed: clampNum(opts.followSpeed ?? 0.78, 0, 1),
-    grain: Math.max(0, opts.grain ?? 0),
-    clickBurst: opts.clickBurst ?? true,
-    quality: GC_QUALITY[opts.quality] ? opts.quality : "high",
-    maxDevicePixelRatio: opts.maxDevicePixelRatio ?? 2,
-    enabled: opts.enabled ?? true
+  const loc = {
+    uTime: gl.getUniformLocation(program, "uTime"),
+    uAmplitude: gl.getUniformLocation(program, "uAmplitude"),
+    uColorStops: gl.getUniformLocation(program, "uColorStops"),
+    uResolution: gl.getUniformLocation(program, "uResolution"),
+    uBlend: gl.getUniformLocation(program, "uBlend"),
+    uHeight: gl.getUniformLocation(program, "uHeight"),
+    uGlow: gl.getUniformLocation(program, "uGlow"),
+    uScale: gl.getUniformLocation(program, "uScale"),
+    uBrightness: gl.getUniformLocation(program, "uBrightness"),
+    uMouse: gl.getUniformLocation(program, "uMouse")
   };
 
-  const sim = {
-    width: 1,
-    height: 1,
-    ratio: 1,
-    colorKey: "",
-    color: [0.22, 0.74, 0.97],
-    secondary: [0.5, 0.55, 0.97],
-    pointer: { x: 0, y: 0, inside: false },
-    emitter: { x: 0, y: 0, vx: 0, vy: 0, px: 0, py: 0 },
-    ready: false,
-    bursts: [],
-    active: -Infinity,
-    time: 0,
-    allocated: "",
-    targets: null
-  };
+  const colorStopsArray = new Float32Array(
+    settings.colorStops.flatMap(hex => parseHexRgb(hex))
+  );
 
+  let width = 1;
+  let height = 1;
   let rafId = 0;
-  let lastNow = 0;
   let alive = true;
-  let visible = true;
-  let resizePending = false;
+  let targetMouseX = 0.5;
+  let targetMouseY = 0.5;
+  let smoothMouseX = 0.5;
+  let smoothMouseY = 0.5;
 
-  const toRgb = (value, fallback) => {
-    if (!probeCtx || !value) return fallback;
-    probeCtx.clearRect(0, 0, 1, 1);
-    probeCtx.fillStyle = "#000000";
-    probeCtx.fillStyle = value;
-    probeCtx.fillRect(0, 0, 1, 1);
-    const [r, g, b] = probeCtx.getImageData(0, 0, 1, 1).data;
-    return [r / 255, g / 255, b / 255];
-  };
-
-  const resolveColors = () => {
-    const key = `${settings.color}|${settings.secondaryColor}`;
-    if (key === sim.colorKey) return;
-    sim.colorKey = key;
-    sim.color = toRgb(settings.color, [0.22, 0.74, 0.97]);
-    sim.secondary = toRgb(settings.secondaryColor, sim.color);
-  };
-
-  const createTarget = (w, h, internalFormat, format, filter) => {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, w, h, 0, format, gl.HALF_FLOAT, null);
-    const fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.viewport(0, 0, w, h);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    return { texture: tex, fbo, width: w, height: h, texel: [1 / w, 1 / h] };
-  };
-
-  const createPair = (w, h, internalFormat, format, filter) => {
-    let read = createTarget(w, h, internalFormat, format, filter);
-    let write = createTarget(w, h, internalFormat, format, filter);
-    return {
-      get read() { return read; },
-      get write() { return write; },
-      swap() { const tmp = read; read = write; write = tmp; },
-      targets() { return [read, write]; }
-    };
-  };
-
-  const release = () => {
-    if (!sim.targets) return;
-    [
-      ...sim.targets.velocity.targets(),
-      ...sim.targets.dye.targets(),
-      ...sim.targets.pressure.targets(),
-      sim.targets.divergence,
-      sim.targets.forward,
-      sim.targets.back,
-      ...sim.targets.bloom
-    ].forEach(t => {
-      gl.deleteTexture(t.texture);
-      gl.deleteFramebuffer(t.fbo);
-    });
-    sim.targets = null;
-  };
-
-  const clearTargets = () => {
-    if (!sim.targets) return;
-    gl.clearColor(0, 0, 0, 0);
-    [...sim.targets.velocity.targets(), ...sim.targets.dye.targets(), ...sim.targets.pressure.targets()].forEach(t => {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-    });
-  };
-
-  const allocate = () => {
-    const key = `${settings.quality}|${sim.width}|${sim.height}|${canvas.width}|${canvas.height}`;
-    if (key === sim.allocated && sim.targets) return;
-    release();
-    sim.allocated = key;
-    const preset = GC_QUALITY[settings.quality];
-    const aspect = sim.width / sim.height;
-    const dims = base => (aspect >= 1 ? [Math.round(base * aspect), base] : [base, Math.round(base / aspect)]);
-    const [simW, simH] = dims(preset.sim);
-    let [dyeW, dyeH] = dims(preset.dye);
-    const shrink = Math.min(1, canvas.width / dyeW, canvas.height / dyeH);
-    dyeW = Math.max(2, Math.round(dyeW * shrink));
-    dyeH = Math.max(2, Math.round(dyeH * shrink));
-    const bloom = [];
-    let bw = dyeW >> 1;
-    let bh = dyeH >> 1;
-    for (let i = 0; i < 5; i++) {
-      bloom.push(createTarget(Math.max(1, bw), Math.max(1, bh), gl.RGBA16F, gl.RGBA, gl.LINEAR));
-      bw >>= 1;
-      bh >>= 1;
-    }
-    sim.targets = {
-      velocity: createPair(simW, simH, gl.RG16F, gl.RG, gl.LINEAR),
-      dye: createPair(dyeW, dyeH, gl.RGBA16F, gl.RGBA, gl.LINEAR),
-      forward: createTarget(dyeW, dyeH, gl.RGBA16F, gl.RGBA, gl.LINEAR),
-      back: createTarget(dyeW, dyeH, gl.RGBA16F, gl.RGBA, gl.LINEAR),
-      pressure: createPair(simW, simH, gl.R16F, gl.RED, gl.NEAREST),
-      divergence: createTarget(simW, simH, gl.R16F, gl.RED, gl.NEAREST),
-      bloom
-    };
-  };
-
-  const applyResize = () => {
-    const w = Math.max(1, container.clientWidth);
-    const h = Math.max(1, container.clientHeight);
-    const ratio = Math.min(window.devicePixelRatio || 1, Math.max(0.5, settings.maxDevicePixelRatio));
-    const pw = Math.max(1, Math.round(w * ratio));
-    const ph = Math.max(1, Math.round(h * ratio));
-    if (canvas.width !== pw || canvas.height !== ph) {
-      canvas.width = pw;
-      canvas.height = ph;
-    }
-    sim.width = w;
-    sim.height = h;
-    sim.ratio = ratio;
-    allocate();
-  };
-
-  const drawPass = target => {
-    if (target) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
-      gl.viewport(0, 0, target.width, target.height);
-    } else {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-    }
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-  };
-
-  const usePass = (pass, texel) => {
-    gl.useProgram(pass.program);
-    if (pass.uniforms.uTexel) gl.uniform2f(pass.uniforms.uTexel, texel[0], texel[1]);
-    return pass.uniforms;
-  };
-
-  const bindTex = (unit, target) => {
-    gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, target.texture);
-    return unit;
-  };
-
-  const splatStroke = (pair, ax, ay, bx, by, radius, value, mode, strength, wide = radius) => {
-    const u = usePass(passes.splat, pair.read.texel);
-    gl.uniform1i(u.uTarget, bindTex(0, pair.read));
-    gl.uniform1f(u.uAspect, sim.width / sim.height);
-    gl.uniform2f(u.uA, ax / sim.width, 1 - ay / sim.height);
-    gl.uniform2f(u.uB, bx / sim.width, 1 - by / sim.height);
-    gl.uniform1f(u.uRadius, radius / sim.height);
-    gl.uniform1f(u.uWide, wide / sim.height);
-    gl.uniform3f(u.uValue, value[0], value[1], value[2]);
-    gl.uniform1f(u.uMode, mode);
-    gl.uniform1f(u.uStrength, strength);
-    drawPass(pair.write);
-    pair.swap();
-  };
-
-  const toVelGrid = (vx, vy) => {
-    const { velocity } = sim.targets;
-    return [(vx * velocity.read.width) / sim.width, (-vy * velocity.read.height) / sim.height];
-  };
-
-  const getRadius = () => Math.max(settings.trailWidth * 0.7, (sim.height / sim.targets.dye.read.height) * 1.2);
-
-  const emitTrail = (dt, now) => {
-    const { emitter, pointer } = sim;
-    const { velocity, dye } = sim.targets;
-    emitter.px = emitter.x;
-    emitter.py = emitter.y;
-    if (reduce || settings.followSpeed >= 1) {
-      emitter.x = pointer.x;
-      emitter.y = pointer.y;
-    } else {
-      const omega = 14 + settings.followSpeed * 55;
-      const steps = Math.max(1, Math.ceil(dt / 0.004));
-      const h = dt / steps;
-      for (let k = 0; k < steps; k++) {
-        emitter.vx += (omega * omega * (pointer.x - emitter.x) - 2 * omega * emitter.vx) * h;
-        emitter.vy += (omega * omega * (pointer.y - emitter.y) - 2 * omega * emitter.vy) * h;
-        emitter.x += emitter.vx * h;
-        emitter.y += emitter.vy * h;
-      }
-    }
-    const dx = emitter.x - emitter.px;
-    const dy = emitter.y - emitter.py;
-    if (Math.hypot(dx, dy) < 0.05 || !settings.enabled) return;
-    const radius = getRadius();
-    if (!reduce) {
-      const vg = toVelGrid(dx / Math.max(dt, 1e-3), dy / Math.max(dt, 1e-3));
-      splatStroke(velocity, emitter.px, emitter.py, emitter.x, emitter.y, radius * 4.2 + 20, [vg[0], vg[1], 0], 3, 0.55);
-    }
-    splatStroke(dye, emitter.px, emitter.py, emitter.x, emitter.y, radius, [6.5, 6.5, 0.85], 2, 1, radius * 5.8 + 8);
-    sim.active = now;
-  };
-
-  const emitBurst = (x, y, now) => {
-    const { velocity, dye } = sim.targets;
-    const radius = getRadius();
-    const baseAngle = Math.random() * Math.PI * 2;
-    for (let k = 0; k < 6; k++) {
-      const ang = baseAngle + (k / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-      const cx = Math.cos(ang);
-      const cy = Math.sin(ang);
-      const reach = 22 + Math.random() * 16;
-      const ax = x + cx * 3;
-      const ay = y + cy * 3;
-      const bx = x + cx * reach;
-      const by = y + cy * reach;
-      if (!reduce) {
-        const vg = toVelGrid(Math.cos(ang + 0.6) * 800, Math.sin(ang + 0.6) * 800);
-        splatStroke(velocity, ax, ay, bx, by, 20, [vg[0], vg[1], 0], 1, 0.9);
-      }
-      splatStroke(dye, ax, ay, bx, by, radius * 1.15, [2.6, 2.6, 0.35], 0, 1, radius * 5.5 + 8);
-    }
-    splatStroke(dye, x, y, x + 0.01, y, radius * 2.4, [2.0, 2.0, 0.45], 0, 1, radius * 7.5 + 10);
-    sim.active = now;
-  };
-
-  const stepFluid = dt => {
-    const { velocity, dye, pressure, divergence, forward, back } = sim.targets;
-    if (!reduce) {
-      let u = usePass(passes.divergence, velocity.read.texel);
-      gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-      drawPass(divergence);
-
-      u = usePass(passes.scale, pressure.read.texel);
-      gl.uniform1i(u.uSource, bindTex(0, pressure.read));
-      gl.uniform1f(u.uValue, 0.8);
-      drawPass(pressure.write);
-      pressure.swap();
-
-      u = usePass(passes.pressure, pressure.read.texel);
-      gl.uniform1i(u.uDivergence, bindTex(1, divergence));
-      for (let i = 0; i < 20; i++) {
-        gl.uniform1i(u.uPressure, bindTex(0, pressure.read));
-        drawPass(pressure.write);
-        pressure.swap();
-      }
-
-      u = usePass(passes.gradient, velocity.read.texel);
-      gl.uniform1i(u.uPressure, bindTex(0, pressure.read));
-      gl.uniform1i(u.uVelocity, bindTex(1, velocity.read));
-      drawPass(velocity.write);
-      velocity.swap();
-
-      u = usePass(passes.advect, velocity.read.texel);
-      gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-      gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-      gl.uniform1i(u.uSource, bindTex(0, velocity.read));
-      gl.uniform1f(u.uDt, dt);
-      const calm = Math.exp(-dt * 1.2);
-      gl.uniform4f(u.uDecay, calm, calm, 1, 1);
-      drawPass(velocity.write);
-      velocity.swap();
-    }
-
-    const decay = [
-      Math.exp((-dt * 4.6) / (settings.linger * 0.8)),
-      Math.exp((-dt * 4.6) / (settings.linger * 0.2)),
-      Math.exp((-dt * 4.6) / (settings.linger * 1.2)),
-      1
-    ];
-
-    if (reduce) {
-      const u = usePass(passes.advect, dye.read.texel);
-      gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-      gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-      gl.uniform1i(u.uSource, bindTex(1, dye.read));
-      gl.uniform1f(u.uDt, 0);
-      gl.uniform4f(u.uDecay, decay[0], decay[1], decay[2], decay[3]);
-      drawPass(dye.write);
-      dye.swap();
-      return;
-    }
-
-    let u = usePass(passes.advect, dye.read.texel);
-    gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-    gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-    gl.uniform1i(u.uSource, bindTex(1, dye.read));
-    gl.uniform1f(u.uDt, dt);
-    gl.uniform4f(u.uDecay, 1, 1, 1, 1);
-    drawPass(forward);
-
-    gl.uniform1i(u.uSource, bindTex(1, forward));
-    gl.uniform1f(u.uDt, -dt);
-    drawPass(back);
-
-    u = usePass(passes.maccormack, dye.read.texel);
-    gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-    gl.uniform2f(u.uSourceTexel, dye.read.texel[0], dye.read.texel[1]);
-    gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-    gl.uniform1i(u.uSource, bindTex(1, dye.read));
-    gl.uniform1i(u.uForward, bindTex(2, forward));
-    gl.uniform1i(u.uBack, bindTex(3, back));
-    gl.uniform1f(u.uDt, dt);
-    gl.uniform4f(u.uDecay, decay[0], decay[1], decay[2], decay[3]);
-    drawPass(dye.write);
-    dye.swap();
-  };
-
-  const applyShadeUniforms = u => {
-    gl.uniform3f(u.uColor, sim.color[0], sim.color[1], sim.color[2]);
-    gl.uniform3f(u.uSecondary, sim.secondary[0], sim.secondary[1], sim.secondary[2]);
-    gl.uniform1f(u.uIntensity, settings.intensity);
-    gl.uniform1f(u.uHotspot, settings.hotspot);
-  };
-
-  const renderGlow = () => {
-    const { dye, bloom } = sim.targets;
-    if (settings.glow > 0) {
-      let u = usePass(passes.prefilter, bloom[0].texel);
-      gl.uniform1i(u.uDye, bindTex(0, dye.read));
-      gl.uniform2f(u.uDyeTexel, dye.read.texel[0], dye.read.texel[1]);
-      applyShadeUniforms(u);
-      drawPass(bloom[0]);
-
-      u = usePass(passes.down, bloom[0].texel);
-      for (let i = 1; i < bloom.length; i++) {
-        gl.uniform1i(u.uSource, bindTex(0, bloom[i - 1]));
-        gl.uniform2f(u.uSourceTexel, bloom[i - 1].texel[0], bloom[i - 1].texel[1]);
-        drawPass(bloom[i]);
-      }
-
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE);
-      u = usePass(passes.up, bloom[0].texel);
-      for (let i = bloom.length - 1; i > 0; i--) {
-        gl.uniform1i(u.uSource, bindTex(0, bloom[i]));
-        gl.uniform2f(u.uSourceTexel, bloom[i].texel[0], bloom[i].texel[1]);
-        drawPass(bloom[i - 1]);
-      }
-      gl.disable(gl.BLEND);
-    }
-
-    const u = usePass(passes.display, [1 / canvas.width, 1 / canvas.height]);
-    gl.uniform1i(u.uDye, bindTex(0, dye.read));
-    gl.uniform1i(u.uBloom, bindTex(1, bloom[0]));
-    applyShadeUniforms(u);
-    gl.uniform1f(u.uGlow, settings.glow > 0 ? (settings.glow * 1.4) / 5 : 0);
-    gl.uniform1f(u.uGrain, settings.grain);
-    gl.uniform1f(u.uTime, sim.time);
-    drawPass(null);
-  };
-
-  const blankCanvas = () => {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-  };
-
-  const wake = () => {
-    if (!rafId && alive && visible && !document.hidden) {
-      rafId = requestAnimationFrame(frame);
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(container.clientWidth * dpr));
+    const h = Math.max(1, Math.round(container.clientHeight * dpr));
+    if (w !== width || h !== height) {
+      width = w;
+      height = h;
+      canvas.width = w;
+      canvas.height = h;
     }
   };
 
-  function frame(now) {
-    rafId = 0;
-    if (resizePending) {
-      resizePending = false;
-      applyResize();
-    }
-    if (!alive || !visible || document.hidden) return;
-    const dt = lastNow ? Math.min(1 / 30, (now - lastNow) / 1000) : 1 / 60;
-    lastNow = now;
-    sim.time += dt;
-    const wantedRatio = Math.min(window.devicePixelRatio || 1, Math.max(0.5, settings.maxDevicePixelRatio));
-    if (Math.abs(wantedRatio - sim.ratio) > 0.01) applyResize();
-    allocate();
-    resolveColors();
-    gl.bindVertexArray(vao);
-    gl.disable(gl.BLEND);
-
-    if (sim.ready) emitTrail(dt, now);
-    while (sim.bursts.length) {
-      const [bx, by] = sim.bursts.shift();
-      emitBurst(bx, by, now);
-    }
-    stepFluid(dt);
-    renderGlow();
-
-    const quiet = now - sim.active > settings.linger * 1200 + 900;
-    const resting = Math.hypot(sim.emitter.vx, sim.emitter.vy) < 1;
-    if (quiet && resting) {
-      clearTargets();
-      blankCanvas();
-      lastNow = 0;
-      return;
-    }
-    rafId = requestAnimationFrame(frame);
-  }
-
-  const updateTouchPosition = (clientX, clientY, isBurst = false) => {
+  const updatePointer = (clientX, clientY) => {
     const r = container.getBoundingClientRect();
-    const x = clientX - r.left;
-    const y = clientY - r.top;
-    if (x < 0 || y < 0 || x > r.width || y > r.height) return;
-    if (!sim.ready) {
-      sim.emitter.x = x;
-      sim.emitter.y = y;
-      sim.emitter.px = x;
-      sim.emitter.py = y;
-      sim.emitter.vx = 0;
-      sim.emitter.vy = 0;
-      sim.ready = true;
-    }
-    sim.pointer.x = x;
-    sim.pointer.y = y;
-    sim.pointer.inside = true;
-    if (isBurst && settings.clickBurst && settings.enabled) {
-      sim.bursts.push([x, y]);
-    }
-    wake();
+    if (!r.width || !r.height) return;
+    targetMouseX = clampNum((clientX - r.left) / r.width, 0, 1);
+    targetMouseY = clampNum(1 - (clientY - r.top) / r.height, 0, 1);
   };
 
-  const onPointerMove = e => {
-    if (!settings.enabled) return;
-    updateTouchPosition(e.clientX, e.clientY, false);
-  };
-
-  const onPointerDown = e => {
-    if (!settings.enabled) return;
-    updateTouchPosition(e.clientX, e.clientY, true);
-  };
-
+  const onPointerMove = e => updatePointer(e.clientX, e.clientY);
   const onTouchMove = e => {
-    if (!settings.enabled || !e.touches?.length) return;
-    const t = e.touches[0];
-    updateTouchPosition(t.clientX, t.clientY, false);
+    if (e.touches?.length) updatePointer(e.touches[0].clientX, e.touches[0].clientY);
   };
 
-  const onTouchStart = e => {
-    if (!settings.enabled || !e.touches?.length) return;
-    const t = e.touches[0];
-    updateTouchPosition(t.clientX, t.clientY, true);
-  };
-
-  const onVisibility = () => {
-    lastNow = 0;
-    wake();
-  };
-
-  const ro = new ResizeObserver(() => {
-    resizePending = true;
-    wake();
-  });
+  const ro = new ResizeObserver(resize);
   ro.observe(container);
-
-  const io = new IntersectionObserver(entries => {
-    visible = entries.some(en => en.isIntersecting);
-    if (visible) {
-      lastNow = 0;
-      wake();
-    }
-  });
-  io.observe(container);
-
   window.addEventListener("pointermove", onPointerMove, { passive: true });
-  window.addEventListener("pointerdown", onPointerDown, { passive: true });
   window.addEventListener("touchmove", onTouchMove, { passive: true });
-  window.addEventListener("touchstart", onTouchStart, { passive: true });
-  document.addEventListener("visibilitychange", onVisibility);
 
-  applyResize();
-  blankCanvas();
+  resize();
+
+  const render = now => {
+    rafId = 0;
+    if (!alive) return;
+
+    smoothMouseX += (targetMouseX - smoothMouseX) * 0.06;
+    smoothMouseY += (targetMouseY - smoothMouseY) * 0.06;
+
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(program);
+    gl.bindVertexArray(vao);
+
+    gl.uniform1f(loc.uTime, now * 0.01 * settings.speed * 0.1);
+    gl.uniform1f(loc.uAmplitude, settings.amplitude);
+    gl.uniform3fv(loc.uColorStops, colorStopsArray);
+    gl.uniform2f(loc.uResolution, width, height);
+    gl.uniform1f(loc.uBlend, settings.blend);
+    gl.uniform1f(loc.uHeight, settings.height);
+    gl.uniform1f(loc.uGlow, settings.glow);
+    gl.uniform1f(loc.uScale, settings.scale);
+    gl.uniform1f(loc.uBrightness, settings.brightness);
+    gl.uniform2f(loc.uMouse, smoothMouseX, smoothMouseY);
+
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    rafId = requestAnimationFrame(render);
+  };
+
+  rafId = requestAnimationFrame(render);
 
   return () => {
     alive = false;
     cancelAnimationFrame(rafId);
     ro.disconnect();
-    io.disconnect();
     window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerdown", onPointerDown);
     window.removeEventListener("touchmove", onTouchMove);
-    window.removeEventListener("touchstart", onTouchStart);
-    document.removeEventListener("visibilitychange", onVisibility);
-    release();
-    Object.values(passes).forEach(p => gl.deleteProgram(p.program));
-    gl.deleteShader(vs);
     gl.deleteBuffer(vbo);
     gl.deleteVertexArray(vao);
+    gl.deleteProgram(program);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
     canvas.remove();
   };
 }
@@ -2738,7 +2231,7 @@ async function deployTunnelSignal() {
   await checkBackendHealth();
 }
 
-function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
+function attachHoldButton(btnEl, { holdTime = 2000, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
   if (!btnEl) return;
   const TAP_MS = 220;
   const HIT_PAD = 10;
@@ -3206,7 +2699,7 @@ function bindEvents() {
   });
 
   attachHoldButton($("deployTunnelBtn"), {
-    holdTime: 700,
+    holdTime: 2000,
     releaseTime: 200,
     resetAfter: 1200,
     onComplete: () => {
@@ -3278,21 +2771,18 @@ function init() {
   });
 
   try {
-    mountGlowCursor($("glowCursorMount"), {
-      color: "#38bdf8",
-      secondaryColor: "#818cf8",
-      intensity: 1.5,
-      trailWidth: 5,
-      linger: 1.6,
-      glow: 1.4,
-      hotspot: 0.95,
-      followSpeed: 0.78,
-      grain: 0,
-      clickBurst: true,
-      quality: "high"
+    mountAurora($("auroraMount"), {
+      colorStops: ["#5227FF", "#3b82f6", "#5227FF"],
+      amplitude: 1.3,
+      blend: 0.53,
+      height: 0.54,
+      speed: 1,
+      glow: 0.7,
+      scale: 1.1,
+      brightness: 1.1
     });
   } catch (err) {
-    console.warn("GlowCursor skipped:", err);
+    console.warn("Aurora skipped:", err);
   }
 
   try {
