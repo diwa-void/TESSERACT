@@ -2623,7 +2623,6 @@ async function removeSession(id, e) {
 }
 
 function createNewSession() {
-  if (appState.isGenerating) return;
   const newSess = {
     id: "thread_" + Date.now(),
     title: "New Chat",
@@ -2713,8 +2712,8 @@ async function initFirebaseSafely() {
   }
 }
 
-async function checkBackendHealth() {
-  const base = (appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
+async function checkBackendHealth(explicitUrl = "") {
+  const base = (explicitUrl || appState.deployedTunnelUrl || "").trim().replace(/\/+$/, "");
   if (!base) {
     $("statusDot")?.classList.add("offline");
     if ($("statusText")) $("statusText").textContent = "Offline";
@@ -2735,10 +2734,13 @@ async function checkBackendHealth() {
 
 async function deployTunnelSignal() {
   const inputEl = $("tunnelUrl");
-  const rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
-  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+  let rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
+  if (!rawUrl) {
     inputEl?.focus();
-    return;
+    return false;
+  }
+  if (!/^https?:\/\//i.test(rawUrl)) {
+    rawUrl = `https://${rawUrl}`;
   }
 
   inputEl.value = rawUrl;
@@ -2749,13 +2751,13 @@ async function deployTunnelSignal() {
     new CustomEvent("tesseract:deploy-url", { detail: { url: rawUrl } })
   );
 
-  await checkBackendHealth();
+  return await checkBackendHealth(rawUrl);
 }
 
 function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
   if (!btnEl) return;
-  const TAP_MS = 220;
-  const HIT_PAD = 10;
+  const TAP_MS = 240;
+  const HIT_PAD = 24;
   const EASE_OUT = t => 1 - Math.pow(1 - t, 3);
 
   let phase = "idle";
@@ -2810,6 +2812,7 @@ function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter
     if (phase !== "holding") return;
     clearTimers();
     setPhase("done", inputKind);
+    drive(1, 80, EASE_OUT);
     onComplete?.();
     if (resetAfter > 0) {
       resetTimer = setTimeout(() => {
@@ -2832,16 +2835,18 @@ function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter
     if (phase !== "holding") return;
     clearTimers();
     const heldMs = performance.now() - startTime;
-    setPhase("idle");
-    drive(0, releaseTime, EASE_OUT);
     if (!drifted && heldMs < TAP_MS) {
       setPhase("done", inputKind);
+      drive(1, 120, EASE_OUT);
       onComplete?.();
       resetTimer = setTimeout(() => {
         setPhase("idle");
         drive(0, releaseTime, EASE_OUT);
       }, resetAfter);
+      return;
     }
+    setPhase("idle");
+    drive(0, releaseTime, EASE_OUT);
   };
 
   btnEl.addEventListener("pointerdown", e => {
@@ -2873,9 +2878,6 @@ function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter
   btnEl.addEventListener("pointerup", e => releasePointer(e, false));
   btnEl.addEventListener("pointercancel", e => releasePointer(e, true));
   btnEl.addEventListener("lostpointercapture", e => releasePointer(e, true));
-  btnEl.addEventListener("pointerleave", e => {
-    if (e.pointerType !== "touch") releasePointer(e, true);
-  });
 }
 
 function renderHistory() {
@@ -3091,6 +3093,8 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
   try {
     const base = (appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
+    if (!base) throw new Error("No tunnel URL deployed yet");
+
     const apiMessages = sess.messages.map((m, i) => ({
       role: m.role,
       content: i === sess.messages.length - 1 && m.role === "user" ? payloadContent : (m.payloadOverride || m.content)
@@ -3281,34 +3285,43 @@ function bindEvents() {
   });
 }
 
+window.tesseractUI = {
+  openDrawer,
+  closeDrawer,
+  createNewSession,
+  deployTunnelSignal,
+  openAuthModal: () => $("authModal")?.classList.add("open"),
+  closeAuthModal: () => $("authModal")?.classList.remove("open")
+};
+
 function init() {
   const tunnelEl = $("tunnelUrl");
   if (tunnelEl) {
     const savedUrl = (localStorage.getItem(URL_KEY) || "").trim().replace(/\/+$/, "");
     if (savedUrl) {
       tunnelEl.value = savedUrl;
-      appState.deployedTunnelUrl = savedUrl;
-    } else {
-      const initialVal = tunnelEl.value.trim().replace(/\/+$/, "");
-      localStorage.setItem(URL_KEY, initialVal);
-      appState.deployedTunnelUrl = initialVal;
     }
   }
   closeDrawer();
+  bindEvents();
 
-  promptBarApi = mountPromptBar($("promptBarMount"), {
-    onSend: (text, meta) => sendMessage(text, meta),
-    onStop: () => {
-      activeAbortController?.abort();
-    },
-    onAttach: () => $("fileInput")?.click(),
-    onDictate: active => toggleDictation(active),
-    onEffortChange: level => {
-      appState.thinkingMode = level === "High" || level === "Extra" || level === "Max";
-      $("thinkingToggleBtn")?.classList.toggle("active", appState.thinkingMode);
-      $("thinkingToggleBtn")?.setAttribute("aria-pressed", String(appState.thinkingMode));
-    }
-  });
+  try {
+    promptBarApi = mountPromptBar($("promptBarMount"), {
+      onSend: (text, meta) => sendMessage(text, meta),
+      onStop: () => {
+        activeAbortController?.abort();
+      },
+      onAttach: () => $("fileInput")?.click(),
+      onDictate: active => toggleDictation(active),
+      onEffortChange: level => {
+        appState.thinkingMode = level === "High" || level === "Extra" || level === "Max";
+        $("thinkingToggleBtn")?.classList.toggle("active", appState.thinkingMode);
+        $("thinkingToggleBtn")?.setAttribute("aria-pressed", String(appState.thinkingMode));
+      }
+    });
+  } catch (err) {
+    console.warn("PromptBar skipped:", err);
+  }
 
   try {
     mountGlowCursor($("glowCursorMount"), {
@@ -3363,8 +3376,6 @@ function init() {
     console.warn("Strands skipped:", err);
   }
 
-  bindEvents();
-  checkBackendHealth();
   initFirebaseSafely();
 }
 
