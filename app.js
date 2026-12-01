@@ -3030,6 +3030,158 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 }
 
 function bindEvents() {
+  async function deployTunnelSignal() {
+  const inputEl = $("tunnelUrl");
+  const statusEl = $("deployStatusMsg");
+  const rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
+
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    if (statusEl) statusEl.textContent = "Enter a valid URL first";
+    inputEl?.focus();
+    return;
+  }
+
+  inputEl.value = rawUrl;
+  localStorage.setItem(URL_KEY, rawUrl);
+  appState.deployedTunnelUrl = rawUrl;
+  if (statusEl) statusEl.textContent = "Connecting…";
+
+  window.dispatchEvent(
+    new CustomEvent("tesseract:deploy-url", { detail: { url: rawUrl } })
+  );
+
+  const isOnline = await checkBackendHealth();
+  if (statusEl) {
+    statusEl.textContent = isOnline ? "Linked to LLM" : "Saved (check Colab)";
+  }
+}
+
+function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
+  if (!btnEl) return;
+  const TAP_MS = 220;
+  const HIT_PAD = 10;
+  const EASE_OUT = t => 1 - Math.pow(1 - t, 3);
+
+  let phase = "idle";
+  let inputKind = null;
+  let pointerId = null;
+  let startTime = 0;
+  let rect = null;
+  let rafId = 0;
+  let p = 0;
+  let completeTimer = 0;
+  let resetTimer = 0;
+
+  const measure = () => {
+    btnEl.style.setProperty("--hb-w", `${btnEl.offsetWidth}px`);
+    btnEl.style.setProperty("--hb-h", `${btnEl.offsetHeight}px`);
+  };
+  measure();
+  new ResizeObserver(measure).observe(btnEl);
+
+  const setPhase = (next, kind = null) => {
+    phase = next;
+    inputKind = kind;
+    btnEl.setAttribute("data-phase", next);
+    if (kind) btnEl.setAttribute("data-input", kind);
+    else btnEl.removeAttribute("data-input");
+  };
+
+  const clearTimers = () => {
+    clearTimeout(completeTimer);
+    clearTimeout(resetTimer);
+  };
+
+  const drive = (to, duration, ease, doneCb) => {
+    cancelAnimationFrame(rafId);
+    const from = p;
+    const t0 = performance.now();
+    const step = now => {
+      const t = duration > 0 ? Math.min(1, (now - t0) / duration) : 1;
+      p = from + (to - from) * ease(t);
+      btnEl.style.setProperty("--hb-p", p.toFixed(4));
+      if (t < 1) {
+        rafId = requestAnimationFrame(step);
+      } else {
+        rafId = 0;
+        doneCb?.();
+      }
+    };
+    rafId = requestAnimationFrame(step);
+  };
+
+  const finishHold = () => {
+    if (phase !== "holding") return;
+    clearTimers();
+    setPhase("done", inputKind);
+    onComplete?.();
+    if (resetAfter > 0) {
+      resetTimer = setTimeout(() => {
+        setPhase("idle");
+        drive(0, releaseTime, EASE_OUT);
+      }, resetAfter);
+    }
+  };
+
+  const begin = kind => {
+    if (btnEl.disabled || phase !== "idle") return;
+    startTime = performance.now();
+    rect = btnEl.getBoundingClientRect();
+    setPhase("holding", kind);
+    drive(1, holdTime, t => t, finishHold);
+    completeTimer = setTimeout(finishHold, holdTime + 80);
+  };
+
+  const cancelOrTap = ({ drifted = false } = {}) => {
+    if (phase !== "holding") return;
+    clearTimers();
+    const heldMs = performance.now() - startTime;
+    setPhase("idle");
+    drive(0, releaseTime, EASE_OUT);
+    if (!drifted && heldMs < TAP_MS) {
+      // Quick click/tap also triggers Deploy for snappy desktop use
+      setPhase("done", inputKind);
+      onComplete?.();
+      resetTimer = setTimeout(() => {
+        setPhase("idle");
+        drive(0, releaseTime, EASE_OUT);
+      }, resetAfter);
+    }
+  };
+
+  btnEl.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || !e.isPrimary || pointerId !== null) return;
+    pointerId = e.pointerId;
+    try { btnEl.setPointerCapture(pointerId); } catch {}
+    begin("pointer");
+  });
+
+  const releasePointer = (e, drifted = false) => {
+    if (e.pointerId !== pointerId) return;
+    pointerId = null;
+    try {
+      if (btnEl.hasPointerCapture(e.pointerId)) btnEl.releasePointerCapture(e.pointerId);
+    } catch {}
+    cancelOrTap({ drifted });
+  };
+
+  btnEl.addEventListener("pointermove", e => {
+    if (e.pointerId !== pointerId || !rect) return;
+    const out =
+      e.clientX < rect.left - HIT_PAD ||
+      e.clientX > rect.right + HIT_PAD ||
+      e.clientY < rect.top - HIT_PAD ||
+      e.clientY > rect.bottom + HIT_PAD;
+    if (out) releasePointer(e, true);
+  });
+
+  btnEl.addEventListener("pointerup", e => releasePointer(e, false));
+  btnEl.addEventListener("pointercancel", e => releasePointer(e, true));
+  btnEl.addEventListener("lostpointercapture", e => releasePointer(e, true));
+  btnEl.addEventListener("pointerleave", e => {
+    if (e.pointerType !== "touch") releasePointer(e, true);
+  });
+}
   $("menuToggleBtn").onclick = () => {
     if ($("sidebar").classList.contains("open")) closeDrawer();
     else openDrawer();
@@ -3041,10 +3193,29 @@ function bindEvents() {
   $("fileInput").onchange = e => handleFileSelected(e.target.files?.[0]);
   $("removeFileBtn").onclick = clearAttachedFile;
 
-  $("tunnelUrl").onchange = e => {
-    localStorage.setItem(URL_KEY, e.target.value.trim());
-    checkBackendHealth();
-  };
+  $("tunnelUrl").addEventListener("input", e => {
+  const val = e.target.value.trim();
+  localStorage.setItem(URL_KEY, val);
+  if ($("deployStatusMsg")) {
+    $("deployStatusMsg").textContent = val ? "Click/hold Deploy" : "Ready";
+  }
+});
+
+$("tunnelUrl").addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    deployTunnelSignal();
+  }
+});
+
+attachHoldButton($("deployTunnelBtn"), {
+  holdTime: 700,
+  releaseTime: 200,
+  resetAfter: 1200,
+  onComplete: () => {
+    deployTunnelSignal();
+  }
+});
   $("personaSelect").onchange = e => {
     const s = getActiveSession();
     if (s) { s.persona = e.target.value; persistSession(s); }

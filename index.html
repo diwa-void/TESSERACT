@@ -3,165 +3,203 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#030812" />
   <title>TESSERACT</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Touch & Cursor Reactive Glow Background -->
-  <div id="glowCursorMount" class="glow-cursor bg-glow" aria-hidden="true"></div>
+  <div id="glowCursorMount" class="glow-cursor" aria-hidden="true"></div>
+  <div id="drawerBackdrop" class="drawer-backdrop"></div>
 
   <div class="app-shell">
-    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <!-- Left Sidebar Drawer -->
+    <aside class="sidebar" id="sidebar" aria-label="Sidebar">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <img src="./logo.png" alt="TESSERACT" class="brand-mini-logo" />
+          <span class="brand-name">TESSERACT</span>
+        </div>
+        <button type="button" id="closeDrawerBtn" class="icon-btn" aria-label="Close sidebar" title="Close">
+          &times;
+        </button>
+      </div>
 
-    <!-- Collapsible Sidebar Drawer (Always Starts Closed) -->
-    <aside class="sidebar" id="sidebar" aria-label="Chat history and settings">
-      <div class="sidebar-inner">
-        <div class="sidebar-top">
-          <span class="brand-title">TESSERACT</span>
-          <button type="button" class="icon-glass-btn" id="closeDrawerBtn" title="Close sidebar" aria-label="Close sidebar">&times;</button>
+      <button type="button" id="newChatBtn" class="btn-new-chat">+ New Thread</button>
+
+      <div class="history-list" id="historyList"></div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-section">
+          <label class="field-label" for="personaSelect">PERSONA</label>
+          <select id="personaSelect" class="select-input">
+            <option value="default">Default Companion</option>
+            <option value="coder">Code Architect</option>
+            <option value="tutor">CSE Tutor</option>
+            <option value="concise">Ultra Concise</option>
+          </select>
         </div>
 
-        <button type="button" class="btn-new-chat" id="newChatBtn">+ New Thread</button>
+        <div class="sidebar-section">
+          <label class="field-label" for="tunnelUrl">COLAB TUNNEL URL</label>
+          <input
+            type="url"
+            id="tunnelUrl"
+            class="text-input"
+            placeholder="https://xxxx.trycloudflare.com"
+            autocomplete="off"
+          />
 
-        <div class="history-list" id="historyList"></div>
-
-        <div class="sidebar-bottom">
-          <div class="ios-grouped-card">
-            <div class="ios-row">
-              <label class="ios-row-label" for="personaSelect">Persona</label>
-              <select id="personaSelect" class="ios-field">
-                <option value="default">Default Companion</option>
-                <option value="study-assistant">Study Assistant (CSE)</option>
-                <option value="code-helper">Code Helper</option>
-                <option value="game-ai">Game AI</option>
-              </select>
-            </div>
-            <div class="ios-row">
-              <label class="ios-row-label" for="tunnelUrl">Colab Tunnel URL</label>
-              <input type="text" id="tunnelUrl" class="ios-field" value="https://reasonably-realtors-layer-allied.trycloudflare.com" />
-            </div>
+          <div class="deploy-action-row">
+            <button
+              type="button"
+              id="deployTunnelBtn"
+              class="hold-button hold-button--sm deploy-hold-btn"
+              data-phase="idle"
+              data-direction="right"
+              data-glow="true"
+              aria-describedby="deployHoldHint"
+              style="--hb-radius: 10px; --hb-bg: #122038; --hb-fill: #38bdf8; --hb-text: #e0f2fe; --hb-fill-text: #030812; --hb-hold: 700ms; --hb-cycles: 0.7; --hb-release: 200ms; --hb-press: 0.97; --hb-wave: 5px;"
+            >
+              <span class="hold-button__pulse" aria-hidden="true"></span>
+              <span class="hold-button__label">
+                <span class="hold-button__idle">Deploy</span>
+                <span class="hold-button__done">Deployed</span>
+              </span>
+              <span class="hold-button__clip" aria-hidden="true">
+                <span class="hold-button__fill">
+                  <span class="hold-button__label hold-button__label--fill">
+                    <span class="hold-button__idle">Deploy</span>
+                    <span class="hold-button__done">Deployed</span>
+                  </span>
+                </span>
+                <span class="hold-button__crest" aria-hidden="true">
+                  <span class="hold-button__label hold-button__label--fill">
+                    <span class="hold-button__idle">Deploy</span>
+                    <span class="hold-button__done">Deployed</span>
+                  </span>
+                </span>
+              </span>
+              <span id="deployHoldHint" class="hold-button__sr">Press and hold to deploy tunnel URL</span>
+            </button>
+            <span id="deployStatusMsg" class="deploy-status-msg">Ready</span>
           </div>
+        </div>
 
-          <div class="sync-row">
-            <div class="sync-meta">
-              <span class="sync-email" id="userEmailDisplay">Guest Mode</span>
-              <span class="sync-sub offline" id="syncStatusDisplay">Local Storage</span>
-            </div>
-            <button type="button" class="btn-sync" id="authActionBtn">Sync</button>
+        <div class="account-card">
+          <div class="account-meta">
+            <div id="userEmailDisplay" class="account-name">Guest Mode</div>
+            <div id="syncStatusDisplay" class="account-sub offline">Local Storage</div>
           </div>
+          <button type="button" id="authActionBtn" class="btn-sync">Sync</button>
         </div>
       </div>
     </aside>
 
-    <!-- Main Chat Workspace -->
+    <!-- Main Chat Stage -->
     <main class="main-stage">
-      <header class="top-bar">
-        <button type="button" class="icon-glass-btn collapsed" id="menuToggleBtn" title="Toggle sidebar" aria-label="Toggle sidebar">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 18 9 12 15 6"></polyline>
-          </svg>
+      <header class="topbar">
+        <button
+          type="button"
+          id="menuToggleBtn"
+          class="icon-btn collapsed"
+          aria-label="Toggle sidebar"
+          title="Menu"
+        >
+          &#9776;
         </button>
 
-        <div class="dynamic-island">
-          <span class="island-name">TESSERACT</span>
-          <span class="island-sep"></span>
-          <div class="island-status">
-            <span class="status-dot offline" id="statusDot"></span>
-            <span id="statusText">Checking...</span>
-          </div>
+        <div class="status-pill">
+          <span id="statusDot" class="status-dot offline"></span>
+          <span class="status-brand">TESSERACT</span>
+          <span id="statusText" class="status-label">Offline</span>
         </div>
 
-        <button type="button" class="think-pill" id="thinkingToggleBtn" title="Toggle Deep Thinking" aria-pressed="false">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"></circle>
-            <path d="M12 7v5l3 3"></path>
-          </svg>
-          <span>Think</span>
+        <button
+          type="button"
+          id="thinkingToggleBtn"
+          class="chip-btn"
+          aria-pressed="false"
+          title="Toggle deep thinking"
+        >
+          &#9733; Think
         </button>
       </header>
 
       <div class="stage-scroll" id="stageScroll">
-        <!-- Empty Thread Hero with Large MetallicPaint Logo -->
+        <!-- Hero Empty State -->
         <section class="hero-screen" id="heroScreen">
           <div class="hero-logo-wrap">
             <div id="electricLogoMount" class="metallic-paint"></div>
           </div>
 
-          <div class="hero-copy">
-            <h1 class="hero-title">How can I help?</h1>
-            <p class="hero-subtitle">Ask anything, attach code or notes, or explore ideas beyond the limits!!!</p>
-          </div>
+          <h1 class="hero-title">How can I help?</h1>
+          <p class="hero-subtitle">Ask anything, attach code or notes, or explore ideas beyond the limits!!!</p>
 
-          <div class="suggestion-pills">
-            <button type="button" class="suggestion-pill" data-prompt="Help me debug and optimize my Python / C code cleanly.">
-              <span class="pill-dot"></span>
-              <span>Debug or optimize code</span>
+          <div class="suggestion-row">
+            <button type="button" class="suggestion-pill" data-prompt="Debug or optimize my code snippet">
+              &#10022; Debug or optimize code
             </button>
-            <button type="button" class="suggestion-pill" data-prompt="Explain this CSE concept simply so I can memorize it fast.">
-              <span class="pill-dot"></span>
-              <span>Summarize CSE topic</span>
+            <button type="button" class="suggestion-pill" data-prompt="Summarize a Computer Science topic clearly">
+              &#10022; Summarize CSE topic
             </button>
           </div>
         </section>
 
-        <!-- Active Conversation Stream -->
-        <section class="chat-feed" id="chatFeed" style="display: none;" aria-live="polite"></section>
+        <!-- Active Message Feed -->
+        <section class="chat-feed" id="chatFeed" style="display: none;"></section>
       </div>
 
-      <!-- Bottom Dock: Voice Visualizer, Attachment Tray & PromptBar -->
-      <div class="bottom-dock">
-        <div class="voice-strands-bar" id="voiceStrandsBar" aria-live="polite">
-          <div id="voiceStrandsMount" class="strands-container"></div>
-          <span class="voice-strands-label" id="voiceStrandsLabel">Voice active</span>
-        </div>
-
-        <div class="attachment-tray" id="attachmentTray">
-          <div class="attachment-info">
-            <img id="attachmentThumb" class="attachment-thumb" alt="Attachment preview" />
-            <svg id="attachmentDocIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#bae6fd" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-            </svg>
-            <div class="attachment-text-group">
-              <span class="attachment-name" id="attachmentName"></span>
-              <span class="attachment-meta" id="attachmentMeta"></span>
-            </div>
-          </div>
-          <button type="button" class="btn-remove-file" id="removeFileBtn" title="Remove file" aria-label="Remove file">&times;</button>
-        </div>
-
+      <!-- Composer Dock -->
+      <footer class="composer-dock">
         <input
           type="file"
           id="fileInput"
-          style="display: none;"
-          accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.py,.c,.cpp,.cc,.h,.hpp,.java,.js,.jsx,.ts,.tsx,.html,.css,.json,.csv,.md,.markdown,.xml,.yaml,.yml,.sql,.sh,.bat,.ps1,.log,.ini,.toml"
+          hidden
+          accept=".txt,.md,.py,.js,.ts,.c,.cpp,.h,.java,.html,.css,.json,.csv,.sql,.pdf,image/png,image/jpeg,image/webp"
         />
 
+        <!-- Attachment Preview Tray -->
+        <div class="attachment-tray" id="attachmentTray">
+          <img id="attachmentThumb" class="attachment-thumb" alt="Attachment preview" />
+          <span id="attachmentDocIcon" class="attachment-doc-icon">&#128196;</span>
+          <div class="attachment-info">
+            <div id="attachmentName" class="attachment-name"></div>
+            <div id="attachmentMeta" class="attachment-meta"></div>
+          </div>
+          <button type="button" id="removeFileBtn" class="icon-btn" aria-label="Remove attachment">&times;</button>
+        </div>
+
+        <!-- Voice Strands Visualizer -->
+        <div class="voice-strands-bar" id="voiceStrandsBar">
+          <div id="voiceStrandsMount" class="voice-strands-mount"></div>
+          <span id="voiceStrandsLabel" class="voice-strands-label">Listening…</span>
+        </div>
+
+        <!-- PromptBar Mount -->
         <div id="promptBarMount"></div>
-      </div>
+      </footer>
     </main>
   </div>
 
-  <!-- Firebase Cloud Sync Modal -->
-  <div class="modal-overlay" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
-    <div class="modal-box">
-      <div class="modal-header">
-        <h3 id="authModalTitle">Cloud Sync</h3>
-        <button type="button" class="modal-close" id="closeAuthModal" aria-label="Close modal">&times;</button>
+  <!-- Firebase Auth Modal -->
+  <div class="modal-backdrop" id="authModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Cloud Sync</h3>
+        <button type="button" id="closeAuthModal" class="icon-btn">&times;</button>
       </div>
-      <p class="modal-desc">
-        Sign in to sync threads and tunnel settings across devices.
-      </p>
-      <input type="email" id="authEmail" class="modal-input" placeholder="Email" autocomplete="email" />
-      <input type="password" id="authPassword" class="modal-input" placeholder="Password" autocomplete="current-password" />
-      <div id="authError" class="modal-error" role="alert"></div>
+      <p class="modal-desc">Sign in to sync your TESSERACT threads across devices.</p>
+      <input type="email" id="authEmail" class="text-input" placeholder="Email address" />
+      <input type="password" id="authPassword" class="text-input" placeholder="Password" />
+      <div id="authError" class="auth-error"></div>
       <div class="modal-actions">
-        <button type="button" class="btn-modal-primary" id="loginBtn">Sign In</button>
-        <button type="button" class="btn-modal-secondary" id="signupBtn">Register</button>
+        <button type="button" id="loginBtn" class="btn-primary">Sign In</button>
+        <button type="button" id="signupBtn" class="btn-secondary">Create Account</button>
       </div>
     </div>
   </div>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
