@@ -25,6 +25,21 @@ const PDF_EXT = /\.pdf$/i;
 const clampNum = (val, min, max) => Math.min(max, Math.max(min, val));
 const $ = id => document.getElementById(id);
 
+function showNotice(message) {
+  if (!message) return;
+  const statusEl = $("statusText");
+  if (statusEl) {
+    const prev = statusEl.textContent;
+    statusEl.textContent = message;
+    clearTimeout(showNotice._timer);
+    showNotice._timer = setTimeout(() => {
+      if ($("statusText") && $("statusText").textContent === message) {
+        $("statusText").textContent = prev;
+      }
+    }, 3200);
+  }
+}
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -399,6 +414,7 @@ function mountGlowCursor(container, opts = {}) {
   canvas.setAttribute("aria-hidden", "true");
   container.appendChild(canvas);
 
+  let fallbackCleanup = null;
   const gl = canvas.getContext("webgl2", {
     alpha: true,
     premultipliedAlpha: true,
@@ -409,6 +425,16 @@ function mountGlowCursor(container, opts = {}) {
   if (!gl || !gl.getExtension("EXT_color_buffer_float")) {
     return mountGlowCursor2DFallback(container, canvas);
   }
+
+  const onContextLost = e => {
+    e.preventDefault();
+    cancelAnimationFrame(rafId);
+    lastNow = 0;
+    if (!fallbackCleanup) {
+      fallbackCleanup = mountGlowCursor2DFallback(container, canvas);
+    }
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost, false);
 
   const vs = safeCreateShader(gl, gl.VERTEX_SHADER, GC_VERTEX);
   if (!vs) return mountGlowCursor2DFallback(container, canvas);
@@ -858,7 +884,7 @@ function mountGlowCursor(container, opts = {}) {
   };
 
   const wake = () => {
-    if (!rafId && alive && visible && !document.hidden) {
+    if (!rafId && alive && visible && !document.hidden && !fallbackCleanup) {
       rafId = requestAnimationFrame(frame);
     }
   };
@@ -869,7 +895,7 @@ function mountGlowCursor(container, opts = {}) {
       resizePending = false;
       applyResize();
     }
-    if (!alive || !visible || document.hidden) return;
+    if (!alive || !visible || document.hidden || fallbackCleanup) return;
     const dt = lastNow ? Math.min(1 / 30, (now - lastNow) / 1000) : 1 / 60;
     lastNow = now;
     sim.time += dt;
@@ -900,6 +926,7 @@ function mountGlowCursor(container, opts = {}) {
   }
 
   const updateTouchPosition = (clientX, clientY, isBurst = false) => {
+    if (fallbackCleanup) return;
     const r = container.getBoundingClientRect();
     const x = clientX - r.left;
     const y = clientY - r.top;
@@ -978,17 +1005,22 @@ function mountGlowCursor(container, opts = {}) {
     cancelAnimationFrame(rafId);
     ro.disconnect();
     io.disconnect();
+    canvas.removeEventListener("webglcontextlost", onContextLost);
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerdown", onPointerDown);
     window.removeEventListener("touchmove", onTouchMove);
     window.removeEventListener("touchstart", onTouchStart);
     document.removeEventListener("visibilitychange", onVisibility);
-    release();
-    Object.values(passes).forEach(p => gl.deleteProgram(p.program));
-    gl.deleteShader(vs);
-    gl.deleteBuffer(vbo);
-    gl.deleteVertexArray(vao);
-    canvas.remove();
+    if (fallbackCleanup) {
+      fallbackCleanup();
+    } else {
+      release();
+      Object.values(passes).forEach(p => gl.deleteProgram(p.program));
+      gl.deleteShader(vs);
+      gl.deleteBuffer(vbo);
+      gl.deleteVertexArray(vao);
+      canvas.remove();
+    }
   };
 }
 
@@ -1508,6 +1540,13 @@ function mountMetallicPaint(container, opts = {}) {
     return () => {};
   }
 
+  const onContextLost = e => {
+    e.preventDefault();
+    mpState.alive = false;
+    cancelAnimationFrame(mpState.raf);
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost, false);
+
   const vs = safeCreateShader(gl, gl.VERTEX_SHADER, MP_VERTEX);
   const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, MP_FRAGMENT);
   const program = gl.createProgram();
@@ -1602,8 +1641,7 @@ function mountMetallicPaint(container, opts = {}) {
 
   const resize = () => {
     const rect = container.getBoundingClientRect();
-    const base = settings.dpr ?? Math.min(window.devicePixelRatio || 1, 2);
-    let ratio = Math.max(base, 2);
+    let ratio = Math.min(settings.dpr ?? window.devicePixelRatio ?? 1, 2);
     const pixels = rect.width * rect.height * ratio * ratio;
     if (pixels > MP_MAX_PIXELS) ratio *= Math.sqrt(MP_MAX_PIXELS / pixels);
     const w = Math.max(1, Math.round(rect.width * ratio));
@@ -1763,6 +1801,7 @@ function mountMetallicPaint(container, opts = {}) {
     mpState.alive = false;
     cancelAnimationFrame(mpState.raf);
     ro.disconnect();
+    canvas.removeEventListener("webglcontextlost", onContextLost);
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("touchmove", onTouchMove);
     gl.deleteTexture(texture);
@@ -2486,7 +2525,7 @@ async function handleFileSelected(file) {
   const isPdf = file.type === "application/pdf" || PDF_EXT.test(file.name);
   const maxSize = isImage ? 6 * 1024 * 1024 : 4 * 1024 * 1024;
   if (file.size > maxSize) {
-    alert(`Please choose a file under ${formatBytes(maxSize)}.`);
+    showNotice(`File over ${formatBytes(maxSize)}`);
     if ($("fileInput")) $("fileInput").value = "";
     return;
   }
@@ -2518,8 +2557,8 @@ async function handleFileSelected(file) {
       if ($("attachmentName")) $("attachmentName").textContent = file.name;
       if ($("attachmentMeta")) {
         $("attachmentMeta").textContent = hasReadable
-          ? `${formatBytes(file.size)} • PDF attached`
-          : `${formatBytes(file.size)} • PDF attached (scanned/binary)`;
+          ? `${formatBytes(file.size)} • PDF text sample`
+          : `${formatBytes(file.size)} • PDF attached (no text layer)`;
       }
     } else {
       let content = await file.text();
@@ -2540,7 +2579,7 @@ async function handleFileSelected(file) {
     $("attachmentTray")?.classList.add("open");
     promptBarApi?.setHasAttachment(true);
   } catch {
-    alert("Could not read that file. Please try another image, PDF, or text file.");
+    showNotice("Could not read file");
     clearAttachedFile();
   }
 }
@@ -2556,27 +2595,32 @@ function setVoiceStrandsActive(active, label = "Voice active") {
 function toggleDictation(forceState) {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    alert("Voice recognition not supported in this browser.");
+    showNotice("Voice dictation unsupported");
     promptBarApi?.setDictationState(false);
     return;
   }
   const shouldStart = typeof forceState === "boolean" ? forceState : !appState.voiceActive;
   if (!shouldStart) {
-    recognitionInstance?.stop();
+    try { recognitionInstance?.stop(); } catch {}
     setVoiceStrandsActive(false);
     return;
   }
   const rec = new SpeechRecognition();
   recognitionInstance = rec;
   rec.lang = "en-US";
-  setVoiceStrandsActive(true, "Listening…");
   rec.onresult = event => {
     const transcript = event.results[0][0].transcript;
     promptBarApi?.appendText(transcript);
   };
   rec.onerror = () => setVoiceStrandsActive(false);
   rec.onend = () => setVoiceStrandsActive(false);
-  rec.start();
+  try {
+    setVoiceStrandsActive(true, "Listening…");
+    rec.start();
+  } catch {
+    setVoiceStrandsActive(false);
+    showNotice("Microphone unavailable");
+  }
 }
 
 function getActiveSession() {
@@ -2597,9 +2641,26 @@ function closeDrawer() {
   $("menuToggleBtn")?.setAttribute("aria-expanded", "false");
 }
 
+function saveLocalSessions() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
+  } catch {
+    // Trim oldest non-active sessions if storage quota is exceeded
+    while (appState.sessions.length > 1) {
+      const idx = appState.sessions.findIndex(s => s.id !== appState.currentId);
+      if (idx === -1) break;
+      appState.sessions.splice(idx, 1);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
+        return;
+      } catch {}
+    }
+  }
+}
+
 async function persistSession(session) {
   session.updatedAt = Date.now();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
+  saveLocalSessions();
   if (appState.user && db && fbMod) {
     await fbMod.setDoc(fbMod.doc(db, "users", appState.user.uid, "threads", session.id), session);
   }
@@ -2608,7 +2669,7 @@ async function persistSession(session) {
 async function removeSession(id, e) {
   e.stopPropagation();
   appState.sessions = appState.sessions.filter(s => s.id !== id);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
+  saveLocalSessions();
   if (appState.user && db && fbMod) {
     await fbMod.deleteDoc(fbMod.doc(db, "users", appState.user.uid, "threads", id));
   }
@@ -2712,22 +2773,33 @@ async function initFirebaseSafely() {
   }
 }
 
+function fetchWithTimeout(url, ms = 5000) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return fetch(url, { signal: AbortSignal.timeout(ms) });
+  }
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(id));
+}
+
 async function checkBackendHealth(explicitUrl = "") {
-  const base = (explicitUrl || appState.deployedTunnelUrl || "").trim().replace(/\/+$/, "");
+  const base = (explicitUrl || appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
   if (!base) {
     $("statusDot")?.classList.add("offline");
     if ($("statusText")) $("statusText").textContent = "Offline";
     return false;
   }
   try {
-    const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error();
+    const res = await fetchWithTimeout(`${base}/health`, 5000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     $("statusDot")?.classList.remove("offline");
     if ($("statusText")) $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
     return true;
-  } catch {
+  } catch (err) {
     $("statusDot")?.classList.add("offline");
-    if ($("statusText")) $("statusText").textContent = "Offline";
+    if ($("statusText")) {
+      $("statusText").textContent = err?.name === "AbortError" ? "Timed out" : "Offline";
+    }
     return false;
   }
 }
@@ -2737,6 +2809,7 @@ async function deployTunnelSignal() {
   let rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
   if (!rawUrl) {
     inputEl?.focus();
+    showNotice("Enter tunnel URL");
     return false;
   }
   if (!/^https?:\/\//i.test(rawUrl)) {
@@ -2991,21 +3064,24 @@ function extractStreamDelta(line) {
   const payload = trimmed.startsWith("data:") ? trimmed.slice(5).trim() : trimmed;
   if (!payload || payload === "[DONE]") return "";
 
-  try {
-    const obj = JSON.parse(payload);
-    if (typeof obj === "string") return obj;
-    return (
-      obj.delta ??
-      obj.token ??
-      obj.content ??
-      obj.reply ??
-      obj.choices?.[0]?.delta?.content ??
-      obj.choices?.[0]?.text ??
-      ""
-    );
-  } catch {
-    return payload;
+  if (payload.startsWith("{") || payload.startsWith("[") || payload.startsWith('"')) {
+    try {
+      const obj = JSON.parse(payload);
+      if (typeof obj === "string") return obj;
+      return (
+        obj.delta ??
+        obj.token ??
+        obj.content ??
+        obj.reply ??
+        obj.choices?.[0]?.delta?.content ??
+        obj.choices?.[0]?.text ??
+        ""
+      );
+    } catch {
+      return payload;
+    }
   }
+  return payload;
 }
 
 async function retryLastMessage() {
@@ -3216,6 +3292,7 @@ function bindEvents() {
 
   $("tunnelUrl")?.addEventListener("input", e => {
     const val = e.target.value.trim();
+    appState.deployedTunnelUrl = val;
     localStorage.setItem(URL_KEY, val);
   });
 
@@ -3300,6 +3377,7 @@ function init() {
     const savedUrl = (localStorage.getItem(URL_KEY) || "").trim().replace(/\/+$/, "");
     if (savedUrl) {
       tunnelEl.value = savedUrl;
+      appState.deployedTunnelUrl = savedUrl;
     }
   }
   closeDrawer();
