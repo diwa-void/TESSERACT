@@ -4,19 +4,19 @@
   --sky-ice: #bae6fd;
 
   --shell-bg: rgba(4, 9, 20, 0.16);
-  --sidebar-bg: rgba(7, 14, 28, 0.92);
-  --card-bg: rgba(12, 22, 42, 0.72);
-  --card-hover: rgba(24, 42, 74, 0.85);
-  --pill-bg: rgba(10, 20, 38, 0.72);
-  --bubble-ai: rgba(14, 24, 44, 0.82);
+  --sidebar-bg: #070e1c;
+  --card-bg: rgba(12, 22, 42, 0.85);
+  --card-hover: rgba(24, 42, 74, 0.92);
+  --pill-bg: rgba(10, 20, 38, 0.82);
+  --bubble-ai: rgba(14, 24, 44, 0.88);
 
-  --hairline: rgba(255, 255, 255, 0.11);
-  --hairline-bright: rgba(186, 230, 253, 0.32);
+  --hairline: rgba(255, 255, 255, 0.12);
+  --hairline-bright: rgba(186, 230, 253, 0.34);
   --specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
 
   --text-primary: #ffffff;
-  --text-secondary: rgba(224, 242, 254, 0.74);
-  --text-tertiary: rgba(186, 230, 253, 0.5);
+  --text-secondary: rgba(224, 242, 254, 0.78);
+  --text-tertiary: rgba(186, 230, 253, 0.56);
 
   --grad-sky-btn: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 52%, #2563eb 100%);
   --grad-sky-text: linear-gradient(180deg, #ffffff 10%, #bae6fd 100%);
@@ -267,6 +267,12 @@ body {
   );
 }
 
+.hold-button[data-direction='up'] .hold-button__fill {
+  clip-path: inset(
+    calc((1 - var(--hb-p)) * (100% + 0.75 * var(--hb-wave)) - var(--hb-p) * 0.25 * var(--hb-wave)) 0 0 0
+  );
+}
+
 .hold-button__crest {
   position: absolute;
   inset: 0;
@@ -284,6 +290,19 @@ body {
   mask-position-x: calc(-1 * var(--hb-wave) + var(--hb-p) * (var(--hb-w) + var(--hb-wave)));
   -webkit-mask-position-y: calc(-1 * var(--hb-p) * var(--hb-cycles) * var(--hb-h));
   mask-position-y: calc(-1 * var(--hb-p) * var(--hb-cycles) * var(--hb-h));
+}
+
+.hold-button[data-direction='up'] .hold-button__crest {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='20' viewBox='0 0 200 20' preserveAspectRatio='none'%3E%3Cpath d='M0 20V10C12 2 38 2 50 10S88 18 100 10S138 2 150 10S188 18 200 10V20Z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='20' viewBox='0 0 200 20' preserveAspectRatio='none'%3E%3Cpath d='M0 20V10C12 2 38 2 50 10S88 18 100 10S138 2 150 10S188 18 200 10V20Z'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-size: calc(var(--hb-w) * 2) var(--hb-wave);
+  mask-size: calc(var(--hb-w) * 2) var(--hb-wave);
+  -webkit-mask-position-x: calc(-1 * var(--hb-p) * var(--hb-cycles) * var(--hb-w));
+  mask-position-x: calc(-1 * var(--hb-p) * var(--hb-cycles) * var(--hb-w));
+  -webkit-mask-position-y: calc(var(--hb-h) - var(--hb-p) * (var(--hb-h) + var(--hb-wave)));
+  mask-position-y: calc(var(--hb-h) - var(--hb-p) * (var(--hb-h) + var(--hb-wave)));
 }
 
 .hold-button__label--fill {
@@ -323,7 +342,6 @@ body {
 
 /* ============================================================
    ADAPTIVE 9:16 (MOBILE) & 16:9 (DESKTOP) SHELL
-   (No backdrop-blur so GlowCursor trails stay crisp everywhere)
    ============================================================ */
 .app-shell {
   aspect-ratio: 9 / 16;
@@ -354,16 +372,16 @@ body {
 }
 
 /* ============================================================
-   SIDEBAR DRAWER (ALWAYS CLOSED UNTIL OPENED)
+   SIDEBAR DRAWER (SHARP, UNBLURRED, CLOSED UNTIL OPENED)
    ============================================================ */
 .drawer-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(2, 6, 16, 0.6);
+  background: rgba(2, 6, 16, 0.65);
   z-index: 30;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.3s var(--fluid);
+  transition: opacity 0.28s var(--fluid);
 }
 .drawer-backdrop.open {
   opacity: 1;
@@ -375,11 +393,9 @@ aside.sidebar {
   left: 0;
   top: 0;
   bottom: 0;
-  width: min(276px, 78%);
+  width: min(284px, 80%);
   background: var(--sidebar-bg);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border-right: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline-bright);
   z-index: 40;
   display: flex;
   flex-direction: column;
@@ -387,9 +403,9 @@ aside.sidebar {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.35s var(--fluid), opacity 0.25s ease, visibility 0.35s ease;
+  transition: transform 0.32s var(--fluid), opacity 0.22s ease, visibility 0.32s ease;
   overflow: hidden;
-  box-shadow: 20px 0 50px rgba(0, 0, 0, 0.55);
+  box-shadow: 20px 0 50px rgba(0, 0, 0, 0.7);
 }
 aside.sidebar.open {
   transform: translateX(0);
@@ -496,7 +512,7 @@ aside.sidebar.open {
   color: #ffffff;
 }
 .history-item.active {
-  background: rgba(56, 189, 248, 0.2);
+  background: rgba(56, 189, 248, 0.22);
   color: #ffffff;
   font-weight: 600;
   box-shadow: var(--specular);
@@ -572,8 +588,10 @@ aside.sidebar.open {
 .select-input,
 .text-input {
   width: 100%;
-  background: transparent;
-  border: none;
+  background: rgba(3, 8, 18, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 6px 9px;
   color: #ffffff;
   font-size: 0.8rem;
   letter-spacing: -0.01em;
@@ -667,7 +685,9 @@ header.top-bar,
   background: var(--pill-bg);
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
-  color: #1e81d1;
+  color: var(--sky-ice);
+  font-size: 1rem;
+  line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
