@@ -16,10 +16,9 @@ import {
   query,
   orderBy
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { Renderer, Program, Mesh, Triangle, Texture } from "https://esm.sh/ogl";
 
 /* ============================================================
-   CONFIGURATION & STATE
+   CONFIGURATION & HELPERS
    ============================================================ */
 const FIREBASE_CONFIG = {
   apiKey: "YOUR_API_KEY",
@@ -87,7 +86,7 @@ let strandsApi = null;
 let recognitionInstance = null;
 
 /* ============================================================
-   1. GLOW CURSOR BACKGROUND (WEBGL2 FLUID + BLOOM)
+   1. GLOW CURSOR BACKGROUND (TOUCH & POINTER RESPONSIVE)
    ============================================================ */
 const GC_VERTEX = `#version 300 es
 in vec2 aPosition;
@@ -373,12 +372,12 @@ function mountGlowCursor(container, opts = {}) {
   const settings = {
     color: String(opts.color ?? "#38bdf8"),
     secondaryColor: opts.secondaryColor ? String(opts.secondaryColor) : "#818cf8",
-    intensity: Math.max(0, opts.intensity ?? 1.35),
-    trailWidth: clampNum(opts.trailWidth ?? 3.5, 0.5, 40),
-    linger: clampNum(opts.linger ?? 1.5, 0.1, 10),
-    glow: Math.max(0, opts.glow ?? 1.25),
-    hotspot: Math.max(0, opts.hotspot ?? 0.85),
-    followSpeed: clampNum(opts.followSpeed ?? 0.65, 0, 1),
+    intensity: Math.max(0, opts.intensity ?? 1.5),
+    trailWidth: clampNum(opts.trailWidth ?? 5, 0.5, 40),
+    linger: clampNum(opts.linger ?? 1.6, 0.1, 10),
+    glow: Math.max(0, opts.glow ?? 1.4),
+    hotspot: Math.max(0, opts.hotspot ?? 0.95),
+    followSpeed: clampNum(opts.followSpeed ?? 0.78, 0, 1),
     grain: Math.max(0, opts.grain ?? 0),
     clickBurst: opts.clickBurst ?? true,
     quality: GC_QUALITY[opts.quality] ? opts.quality : "high",
@@ -572,7 +571,7 @@ function mountGlowCursor(container, opts = {}) {
     return [(vx * velocity.read.width) / sim.width, (-vy * velocity.read.height) / sim.height];
   };
 
-  const getRadius = () => Math.max(settings.trailWidth * 0.5, (sim.height / sim.targets.dye.read.height) * 0.9);
+  const getRadius = () => Math.max(settings.trailWidth * 0.7, (sim.height / sim.targets.dye.read.height) * 1.2);
 
   const emitTrail = (dt, now) => {
     const { emitter, pointer } = sim;
@@ -583,7 +582,7 @@ function mountGlowCursor(container, opts = {}) {
       emitter.x = pointer.x;
       emitter.y = pointer.y;
     } else {
-      const omega = 10 + settings.followSpeed * 50;
+      const omega = 14 + settings.followSpeed * 55;
       const steps = Math.max(1, Math.ceil(dt / 0.004));
       const h = dt / steps;
       for (let k = 0; k < steps; k++) {
@@ -599,9 +598,9 @@ function mountGlowCursor(container, opts = {}) {
     const radius = getRadius();
     if (!reduce) {
       const vg = toVelGrid(dx / Math.max(dt, 1e-3), dy / Math.max(dt, 1e-3));
-      splatStroke(velocity, emitter.px, emitter.py, emitter.x, emitter.y, radius * 4 + 18, [vg[0], vg[1], 0], 3, 0.45);
+      splatStroke(velocity, emitter.px, emitter.py, emitter.x, emitter.y, radius * 4.2 + 20, [vg[0], vg[1], 0], 3, 0.55);
     }
-    splatStroke(dye, emitter.px, emitter.py, emitter.x, emitter.y, radius, [5.6, 5.6, 0.7], 2, 1, radius * 5 + 6);
+    splatStroke(dye, emitter.px, emitter.py, emitter.x, emitter.y, radius, [6.5, 6.5, 0.85], 2, 1, radius * 5.8 + 8);
     sim.active = now;
   };
 
@@ -613,18 +612,18 @@ function mountGlowCursor(container, opts = {}) {
       const ang = baseAngle + (k / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
       const cx = Math.cos(ang);
       const cy = Math.sin(ang);
-      const reach = 20 + Math.random() * 14;
+      const reach = 22 + Math.random() * 16;
       const ax = x + cx * 3;
       const ay = y + cy * 3;
       const bx = x + cx * reach;
       const by = y + cy * reach;
       if (!reduce) {
-        const vg = toVelGrid(Math.cos(ang + 0.6) * 760, Math.sin(ang + 0.6) * 760);
-        splatStroke(velocity, ax, ay, bx, by, 18, [vg[0], vg[1], 0], 1, 0.9);
+        const vg = toVelGrid(Math.cos(ang + 0.6) * 800, Math.sin(ang + 0.6) * 800);
+        splatStroke(velocity, ax, ay, bx, by, 20, [vg[0], vg[1], 0], 1, 0.9);
       }
-      splatStroke(dye, ax, ay, bx, by, radius * 1.1, [2.4, 2.4, 0.3], 0, 1, radius * 5 + 6);
+      splatStroke(dye, ax, ay, bx, by, radius * 1.15, [2.6, 2.6, 0.35], 0, 1, radius * 5.5 + 8);
     }
-    splatStroke(dye, x, y, x + 0.01, y, radius * 2.2, [1.8, 1.8, 0.4], 0, 1, radius * 7 + 10);
+    splatStroke(dye, x, y, x + 0.01, y, radius * 2.4, [2.0, 2.0, 0.45], 0, 1, radius * 7.5 + 10);
     sim.active = now;
   };
 
@@ -803,19 +802,11 @@ function mountGlowCursor(container, opts = {}) {
     rafId = requestAnimationFrame(frame);
   }
 
-  const onPointerMove = e => {
+  const updateTouchPosition = (clientX, clientY, isBurst = false) => {
     const r = container.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top;
-    const inside = x >= 0 && y >= 0 && x <= r.width && y <= r.height;
-    if (!inside) {
-      if (sim.pointer.inside) {
-        sim.pointer.inside = false;
-        sim.ready = false;
-        wake();
-      }
-      return;
-    }
+    const x = clientX - r.left;
+    const y = clientY - r.top;
+    if (x < 0 || y < 0 || x > r.width || y > r.height) return;
     if (!sim.ready) {
       sim.emitter.x = x;
       sim.emitter.y = y;
@@ -828,23 +819,32 @@ function mountGlowCursor(container, opts = {}) {
     sim.pointer.x = x;
     sim.pointer.y = y;
     sim.pointer.inside = true;
+    if (isBurst && settings.clickBurst && settings.enabled) {
+      sim.bursts.push([x, y]);
+    }
     wake();
+  };
+
+  const onPointerMove = e => {
+    if (!settings.enabled) return;
+    updateTouchPosition(e.clientX, e.clientY, false);
   };
 
   const onPointerDown = e => {
-    if (!settings.clickBurst || !settings.enabled) return;
-    const r = container.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top;
-    if (x < 0 || y < 0 || x > r.width || y > r.height) return;
-    sim.bursts.push([x, y]);
-    wake();
+    if (!settings.enabled) return;
+    updateTouchPosition(e.clientX, e.clientY, true);
   };
 
-  const onPointerLeave = () => {
-    sim.pointer.inside = false;
-    sim.ready = false;
-    wake();
+  const onTouchMove = e => {
+    if (!settings.enabled || !e.touches?.length) return;
+    const t = e.touches[0];
+    updateTouchPosition(t.clientX, t.clientY, false);
+  };
+
+  const onTouchStart = e => {
+    if (!settings.enabled || !e.touches?.length) return;
+    const t = e.touches[0];
+    updateTouchPosition(t.clientX, t.clientY, true);
   };
 
   const onVisibility = () => {
@@ -869,7 +869,8 @@ function mountGlowCursor(container, opts = {}) {
 
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("pointerdown", onPointerDown, { passive: true });
-  document.documentElement.addEventListener("pointerleave", onPointerLeave);
+  window.addEventListener("touchmove", onTouchMove, { passive: true });
+  window.addEventListener("touchstart", onTouchStart, { passive: true });
   document.addEventListener("visibilitychange", onVisibility);
 
   applyResize();
@@ -882,7 +883,8 @@ function mountGlowCursor(container, opts = {}) {
     io.disconnect();
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerdown", onPointerDown);
-    document.documentElement.removeEventListener("pointerleave", onPointerLeave);
+    window.removeEventListener("touchmove", onTouchMove);
+    window.removeEventListener("touchstart", onTouchStart);
     document.removeEventListener("visibilitychange", onVisibility);
     release();
     Object.values(passes).forEach(p => gl.deleteProgram(p.program));
@@ -894,663 +896,762 @@ function mountGlowCursor(container, opts = {}) {
 }
 
 /* ============================================================
-   2. ELECTRIC LOGO (OGL + WEBGL2 TRACING ./logo.png)
+   2. METALLIC PAINT HERO LOGO (WITH GUARANTEED FALLBACK)
    ============================================================ */
-const EL_RASTER = 560;
-const EL_CELL = 4;
-const EL_FAR = 1e20;
-const EL_ARCS = 5;
-const EL_PULSES = 3;
+const MP_WORKING_SIZE = 512;
+const MP_MAX_SIDE = 2048;
+const MP_MAX_PIXELS = 2560 * 1600 * 2;
+const MP_STRIP_PIXELS = 1 << 18;
+const MP_RELAX_BUDGET = 1 << 21;
 
-const hexToRgb = hex => {
-  let h = String(hex || "").replace("#", "");
-  if (h.length === 3) h = h.replace(/./g, c => c + c);
-  const n = parseInt(h.slice(0, 6), 16);
-  return Number.isNaN(n) ? [1, 1, 1] : [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-};
+const MP_VERTEX = `#version 300 es
+layout(location = 0) in vec2 a_position;
+uniform vec2 u_resolution;
+uniform float u_imageAspect;
+uniform float u_scale;
+uniform float u_rotation;
+out vec2 v_imageUV;
 
-const elTransformLine = (f, d, v, z, n) => {
-  let k = 0;
-  v[0] = 0;
-  z[0] = -EL_FAR;
-  z[1] = EL_FAR;
-  for (let q = 1; q < n; q++) {
-    let s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
-    while (s <= z[k]) {
-      k--;
-      s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
-    }
-    k++;
-    v[k] = q;
-    z[k] = s;
-    z[k + 1] = EL_FAR;
-  }
-  k = 0;
-  for (let q = 0; q < n; q++) {
-    while (z[k + 1] < q) k++;
-    d[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
-  }
-};
+void main() {
+  gl_Position = vec4(a_position, 0.0, 1.0);
+  vec2 uv = a_position * 0.5;
+  float r = u_rotation * 3.14159265358979323846 / 180.0;
+  mat2 turn = mat2(cos(r), sin(r), -sin(r), cos(r));
+  vec2 imageBox;
+  imageBox.x = min(u_resolution.x / u_imageAspect, u_resolution.y) * u_imageAspect;
+  imageBox.y = imageBox.x / u_imageAspect;
+  v_imageUV = uv * (u_resolution / imageBox) / u_scale;
+  v_imageUV.x *= u_imageAspect;
+  v_imageUV = turn * v_imageUV;
+  v_imageUV.x /= u_imageAspect;
+  v_imageUV += 0.5;
+  v_imageUV.y = 1.0 - v_imageUV.y;
+}`;
 
-const elTransformGrid = (grid, w, h) => {
-  const n = Math.max(w, h);
-  const f = new Float64Array(n);
-  const d = new Float64Array(n);
-  const v = new Int32Array(n);
-  const z = new Float64Array(n + 1);
-  for (let x = 0; x < w; x++) {
-    for (let y = 0; y < h; y++) f[y] = grid[y * w + x];
-    elTransformLine(f, d, v, z, h);
-    for (let y = 0; y < h; y++) grid[y * w + x] = d[y];
-  }
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) f[x] = grid[y * w + x];
-    elTransformLine(f, d, v, z, w);
-    for (let x = 0; x < w; x++) grid[y * w + x] = d[x];
-  }
-};
+const MP_FRAGMENT = `#version 300 es
+precision highp float;
 
-const elBlurLine = (src, dst, offset, stride, n, r) => {
-  const scale = 1 / (2 * r + 1);
-  let sum = 0;
-  for (let i = 0; i <= r && i < n; i++) sum += src[offset + i * stride];
-  for (let i = 0; i < n; i++) {
-    dst[offset + i * stride] = sum * scale;
-    if (i + r + 1 < n) sum += src[offset + (i + r + 1) * stride];
-    if (i - r >= 0) sum -= src[offset + (i - r) * stride];
-  }
-};
+uniform sampler2D u_image;
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform vec4 u_colorBack;
+uniform vec4 u_colorTint;
+uniform float u_softness;
+uniform float u_repetition;
+uniform float u_shiftRed;
+uniform float u_shiftBlue;
+uniform float u_distortion;
+uniform float u_contour;
+uniform float u_angle;
+uniform vec2 u_tilt;
+uniform float u_reveal;
+uniform float u_light;
 
-const elBlurGrid = (grid, w, h, r) => {
-  const tmp = new Float32Array(w * h);
-  for (let pass = 0; pass < 3; pass++) {
-    for (let y = 0; y < h; y++) elBlurLine(grid, tmp, y * w, 1, w, r);
-    for (let x = 0; x < w; x++) elBlurLine(tmp, grid, x, w, h, r);
-  }
-};
+in vec2 v_imageUV;
+out vec4 fragColor;
 
-const elReadCoverage = (data, w, h) => {
-  const coverage = new Float32Array(w * h);
-  let clear = 0;
-  for (let i = 0; i < w * h; i++) if (data[i * 4 + 3] < 250) clear++;
-  if (clear > w * h * 0.01) {
-    for (let i = 0; i < w * h; i++) coverage[i] = data[i * 4 + 3] / 255;
-    return coverage;
-  }
-  let r = 0, g = 0, b = 0, n = 0;
-  const sample = i => { r += data[i * 4]; g += data[i * 4 + 1]; b += data[i * 4 + 2]; n++; };
-  for (let x = 0; x < w; x++) { sample(x); sample((h - 1) * w + x); }
-  for (let y = 0; y < h; y++) { sample(y * w); sample(y * w + w - 1); }
-  r /= n; g /= n; b /= n;
-  for (let i = 0; i < w * h; i++) {
-    const diff = Math.max(Math.abs(data[i * 4] - r), Math.abs(data[i * 4 + 1] - g), Math.abs(data[i * 4 + 2] - b));
-    coverage[i] = clampNum((diff - 24) / 48, 0, 1);
-  }
-  return coverage;
-};
+#define PI 3.14159265358979323846
 
-const elSampleField = (shape, x, y) => {
-  const { field, width, height } = shape;
-  const cx = clampNum(x, 0.5, width - 0.5);
-  const cy = clampNum(y, 0.5, height - 0.5);
-  const x0 = Math.min(Math.floor(cx - 0.5), width - 2);
-  const y0 = Math.min(Math.floor(cy - 0.5), height - 2);
-  const tx = cx - 0.5 - x0;
-  const ty = cy - 0.5 - y0;
-  const i = y0 * width + x0;
-  const top = field[i] + (field[i + 1] - field[i]) * tx;
-  const bottom = field[i + width] + (field[i + width + 1] - field[i + width]) * tx;
-  return top + (bottom - top) * ty + Math.hypot(x - cx, y - cy);
-};
-
-const elTraceShape = image => {
-  const iw = image.naturalWidth || image.width;
-  const ih = image.naturalHeight || image.height;
-  if (!iw || !ih) return null;
-  const fit = EL_RASTER / Math.max(iw, ih);
-  const w = Math.max(2, Math.round(iw * fit));
-  const h = Math.max(2, Math.round(ih * fit));
-  const cnv = document.createElement("canvas");
-  cnv.width = w;
-  cnv.height = h;
-  const ctx = cnv.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return null;
-  ctx.drawImage(image, 0, 0, w, h);
-  const coverage = elReadCoverage(ctx.getImageData(0, 0, w, h).data, w, h);
-
-  let left = w, top = h, right = -1, bottom = -1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (coverage[y * w + x] <= 0.01) continue;
-      if (x < left) left = x;
-      if (x > right) right = x;
-      if (y < top) top = y;
-      if (y > bottom) bottom = y;
-    }
-  }
-  if (right < 0) return null;
-
-  const logoWidth = right - left + 1;
-  const logoHeight = bottom - top + 1;
-  const pad = Math.ceil(Math.max(logoWidth, logoHeight) * 0.25) + 2;
-  const width = logoWidth + pad * 2;
-  const height = logoHeight + pad * 2;
-  const outer = new Float32Array(width * height);
-  const inner = new Float32Array(width * height);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const sx = x - pad + left;
-      const sy = y - pad + top;
-      const a = sx >= 0 && sy >= 0 && sx < w && sy < h ? coverage[sy * w + sx] : 0;
-      const i = y * width + x;
-      if (a >= 1) { outer[i] = 0; inner[i] = EL_FAR; }
-      else if (a <= 0) { outer[i] = EL_FAR; inner[i] = 0; }
-      else { const e = 0.5 - a; outer[i] = e > 0 ? e * e : 0; inner[i] = e < 0 ? e * e : 0; }
-    }
-  }
-  elTransformGrid(outer, width, height);
-  elTransformGrid(inner, width, height);
-
-  const field = new Float32Array(width * height);
-  for (let i = 0; i < width * height; i++) field[i] = Math.sqrt(outer[i]) - Math.sqrt(inner[i]);
-
-  const points = [];
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      const i = y * width + x;
-      const d = field[i];
-      if (d > 0) continue;
-      if (field[i - 1] <= 0 && field[i + 1] <= 0 && field[i - width] <= 0 && field[i + width] <= 0) continue;
-      const gx = field[i + 1] - field[i - 1];
-      const gy = field[i + width] - field[i - width];
-      const len = Math.hypot(gx, gy) || 1;
-      points.push(x + 0.5 - (d * gx) / len, y + 0.5 - (d * gy) / len);
-    }
-  }
-  const stride = Math.max(1, Math.ceil(points.length / 2 / 3000)) * 2;
-  const edges = [];
-  for (let i = 0; i < points.length; i += stride) edges.push(points[i], points[i + 1]);
-
-  const size = Math.max(logoWidth, logoHeight);
-  const glowPad = Math.ceil((size * 0.7) / EL_CELL);
-  const glowWidth = Math.ceil(logoWidth / EL_CELL) + glowPad * 2;
-  const glowHeight = Math.ceil(logoHeight / EL_CELL) + glowPad * 2;
-  const tight = new Float32Array(glowWidth * glowHeight);
-  for (let y = 0; y < height; y++) {
-    const gy = Math.floor((y - pad) / EL_CELL) + glowPad;
-    for (let x = 0; x < width; x++) {
-      tight[gy * glowWidth + Math.floor((x - pad) / EL_CELL) + glowPad] += Math.exp(-Math.abs(field[y * width + x]) / 1.5) / (EL_CELL * EL_CELL);
-    }
-  }
-  const wide = tight.slice();
-  const tightRadius = Math.max(1, Math.round((size * 0.035) / EL_CELL));
-  const wideRadius = Math.max(2, Math.round((size * 0.13) / EL_CELL));
-  elBlurGrid(tight, glowWidth, glowHeight, tightRadius);
-  elBlurGrid(wide, glowWidth, glowHeight, wideRadius);
-  const tightNorm = (Math.sqrt(2 * Math.PI * (tightRadius * tightRadius + tightRadius)) * EL_CELL) / 3;
-  const wideNorm = (Math.sqrt(2 * Math.PI * (wideRadius * wideRadius + wideRadius)) * EL_CELL) / 3;
-  const glow = new Float32Array(glowWidth * glowHeight * 2);
-  for (let i = 0; i < glowWidth * glowHeight; i++) {
-    glow[i * 2] = tight[i] * tightNorm;
-    glow[i * 2 + 1] = wide[i] * wideNorm;
-  }
-
-  return {
-    field, edges, width, height, pad, logoWidth, logoHeight,
-    glow, glowWidth, glowHeight, glowOffset: pad - glowPad * EL_CELL
-  };
-};
-
-const elSpawnArc = (shape, time, focus) => {
-  const { edges, logoWidth, logoHeight } = shape;
-  const count = edges.length / 2;
-  if (count < 2) return null;
-  const size = Math.max(logoWidth, logoHeight);
-  let i = Math.floor(Math.random() * count);
-  if (focus) {
-    let found = false;
-    for (let attempt = 0; attempt < 40 && !found; attempt++) {
-      const j = Math.floor(Math.random() * count);
-      if (Math.hypot(edges[j * 2] - focus.x, edges[j * 2 + 1] - focus.y) < focus.radius) {
-        i = j;
-        found = true;
-      }
-    }
-    if (!found) return null;
-  }
-  const ax = edges[i * 2];
-  const ay = edges[i * 2 + 1];
-  for (let attempt = 0; attempt < 24; attempt++) {
-    const j = Math.floor(Math.random() * count);
-    const bx = edges[j * 2];
-    const by = edges[j * 2 + 1];
-    const len = Math.hypot(bx - ax, by - ay);
-    if (len < size * 0.08 || len > size * 0.3) continue;
-    const nx = -(by - ay) / len;
-    const ny = (bx - ax) / len;
-    const bow = len * (0.2 + Math.random() * 0.3);
-    const mx = (ax + bx) / 2;
-    const my = (ay + by) / 2;
-    const left = elSampleField(shape, mx + nx * bow, my + ny * bow);
-    const right = elSampleField(shape, mx - nx * bow, my - ny * bow);
-    if (Math.max(left, right) <= 0) continue;
-    return {
-      ax, ay, bx, by,
-      bow: left >= right ? bow : -bow,
-      seed: 1 + Math.random() * 60,
-      born: time,
-      life: 0.35 + Math.random() * 0.45
-    };
-  }
-  return null;
-};
-
-const EL_VERTEX = `#version 300 es
-in vec2 position, uv;
-out vec2 vUv;
-void main() { vUv = uv; gl_Position = vec4(position, 0.0, 1.0); }`;
-
-const EL_FRAGMENT = `#version 300 es
-precision highp float; precision highp int;
-uniform sampler2D tFieldFrom, tGlowFrom, tFieldTo, tGlowTo;
-uniform vec4 uMapFrom, uSizeFrom, uMapTo, uSizeTo;
-uniform float uMorph, uUnit, uTime, uPresence, uHoverRadius, uPulseBoost, uFlash, uIntensity, uGlow, uThickness, uStrands, uBend, uCrackle, uFlicker, uFill, uInk;
-uniform vec2 uResolution; uniform vec3 uHover, uColor, uGlowColor;
-uniform vec4 uPulses[${EL_PULSES}], uArcEnds[${EL_ARCS}], uArcShape[${EL_ARCS}];
-in vec2 vUv; out vec4 fragColor;
-
-uint scramble(uint x) { x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u; return x; }
-float fieldAt(sampler2D tex, vec4 map, vec4 size, vec2 p) { vec2 f = (p - map.xy) / map.z, c = clamp(f, vec2(0.5), size.xy - 0.5); return (textureLod(tex, c / size.xy, 0.0).r + length(f - c)) * map.z; }
-vec2 glowAt(sampler2D tex, vec4 map, vec4 size, vec2 p) { vec2 f = (p - map.xy) / map.z - map.w; return textureLod(tex, f / (size.zw * ${EL_CELL}.0), 0.0).rg; }
-float shape(vec2 p, float k) { float to = fieldAt(tFieldTo, uMapTo, uSizeTo, p); return k >= 1.0 ? to : mix(fieldAt(tFieldFrom, uMapFrom, uSizeFrom, p), to, k); }
-vec2 aura(vec2 p, float k) { vec2 to = glowAt(tGlowTo, uMapTo, uSizeTo, p); return k >= 1.0 ? to : mix(glowAt(tGlowFrom, uMapFrom, uSizeFrom, p), to, k); }
-vec4 corner(ivec2 c, uint seed) { uint h = scramble(uint(c.x) * 0x8da6b343u + uint(c.y) * 0xd8163841u + seed * 0xcb1ab31fu); return vec4(uvec4(h, h >> 8u, h >> 16u, h >> 24u) & 255u) / 127.5 - 1.0; }
-vec2 drift(vec2 p, uint seed, out mat2 jac) {
-  vec2 i = floor(p), f = p - i, u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-  ivec2 c = ivec2(i);
-  vec4 ga = corner(c, seed), gb = corner(c + ivec2(1, 0), seed), gc = corner(c + ivec2(0, 1), seed), gd = corner(c + ivec2(1, 1), seed);
-  vec2 fb = f - vec2(1.0, 0.0), fc = f - vec2(0.0, 1.0), fd = f - vec2(1.0);
-  vec2 va = vec2(dot(ga.xy, f), dot(ga.zw, f)), vb = vec2(dot(gb.xy, fb), dot(gb.zw, fb)), vc = vec2(dot(gc.xy, fc), dot(gc.zw, fc)), vd = vec2(dot(gd.xy, fd), dot(gd.zw, fd));
-  vec2 k = va - vb - vc + vd;
-  vec4 g = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd);
-  jac = mat2(g.xy + du * (u.yx * k.x + vec2(vb.x - va.x, vc.x - va.x)), g.zw + du * (u.yx * k.y + vec2(vb.y - va.y, vc.y - va.y)));
-  return va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k;
+vec2 rotate2D(vec2 uv, float th) {
+  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;
 }
-float wobble(vec2 p, uint seed) { mat2 jac; return drift(p, seed, jac).x; }
-vec2 ripple(vec2 p, out float surge) {
-  vec2 push = vec2(0.0); surge = 0.0; float width = uUnit * 10.0;
-  for (int i = 0; i < ${EL_PULSES}; i++) {
-    vec4 pulse = uPulses[i]; if (pulse.w <= 0.0) continue;
-    vec2 d = p - pulse.xy; float dist = length(d), front = (dist - pulse.z * uUnit * 150.0) / width;
-    float env = exp(-front * front) * pulse.w * exp(-pulse.z * 1.7) * smoothstep(0.0, uUnit * 8.0, dist);
-    push += d / max(dist, 1.0) * env * cos(front * 2.2) * uUnit * 7.5; surge += env;
-  }
-  return push;
+
+vec3 permute3(vec3 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+
+float snoise2(vec2 v) {
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permute3(permute3(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m;
+  m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
 }
-vec2 wander(vec2 p, float t, uint seed, float reachScale, out mat2 jac, out vec2 sway) {
-  vec2 q = p / uUnit; mat2 ja, jb, jc, jd;
-  vec2 a = drift(q * 0.028 + vec2(t * 0.29, t * 0.21), seed, ja), b = drift(q * 0.085 + a * 0.4 + vec2(t * 0.83, -t * 0.61) + 17.0, seed + 1u, jb);
-  vec2 c = drift(p / 9.0 + b * 0.6 + vec2(t * 1.9, t * 1.3) + 5.0, seed + 2u, jc), d = drift(p / 4.1 + vec2(-t * 2.7, t * 2.2) + 11.0, seed + 3u, jd);
-  float bendAmp = uBend * 8.0 * reachScale, rippleAmp = uBend * 3.2 * reachScale, crinkleAmp = uCrackle * 1.5 * reachScale;
-  jac = ja * (0.028 * bendAmp) + jb * (0.085 * rippleAmp) + jc * (crinkleAmp / 9.0) + jd * (crinkleAmp * 0.35 / 4.1);
-  sway = (a * bendAmp + b * rippleAmp) * uUnit; return sway + (c + d * 0.35) * crinkleAmp;
+
+float getColorChanges(float c1, float c2, float stripe, vec3 w, float blur, float bump, float tint) {
+  float ch = mix(c2, c1, smoothstep(0.0, 2.0 * blur, stripe));
+  float border = w[0];
+  ch = mix(ch, c2, smoothstep(border, border + 2.0 * blur, stripe));
+  bump = smoothstep(0.2, 0.8, bump);
+  border = w[0] + 0.4 * (1.0 - bump) * w[1];
+  ch = mix(ch, c1, smoothstep(border, border + 2.0 * blur, stripe));
+  border = w[0] + 0.5 * (1.0 - bump) * w[1];
+  ch = mix(ch, c2, smoothstep(border, border + 2.0 * blur, stripe));
+  border = w[0] + w[1];
+  ch = mix(ch, c1, smoothstep(border, border + 2.0 * blur, stripe));
+  float gradientT = (stripe - w[0] - w[1]) / w[2];
+  float gradient = mix(c1, c2, smoothstep(0.0, 1.0, gradientT));
+  ch = mix(ch, gradient, smoothstep(border, border + 0.5 * blur, stripe));
+  ch = mix(ch, 1.0 - min(1.0, (1.0 - ch) / max(tint, 0.0001)), u_colorTint.a);
+  return ch;
 }
-vec2 glowShape(float line, float spread, float w) { float x = abs(line), y = abs(spread); return vec2(exp(-x * x / (w * w * 0.5)) + exp(-y / (w * 2.2)) * 0.6, exp(-y / (w * 4.5)) * 0.5); }
-void addArc(vec2 p, vec4 ends, vec4 info, float t, inout vec3 light, inout float energy, inout float hot) {
-  if (info.y < 0.002) return;
-  vec2 ab = ends.zw - ends.xy; float len = max(length(ab), 1.0); vec2 dir = ab / len, rel = p - ends.xy;
-  float s = dot(rel, dir), h = dot(rel, vec2(-dir.y, dir.x)), margin = abs(info.x) + uCrackle * (2.0 + len * 0.08) + uThickness * 12.0 + 10.0;
-  if (s < -margin || s > len + margin || abs(h) > margin) return;
-  float u = clamp(s / len, 0.0, 1.0), taper = sin(3.14159265 * u), bendSlope = s > 0.0 && s < len ? 3.14159265 / len * cos(3.14159265 * u) : 0.0, beyond = max(-s, 0.0) + max(s - len, 0.0);
-  for (int c = 0; c < 2; c++) {
-    uint seed = uint(info.z * 131.0) + uint(c) * 29u + 7u; float jag = 0.0, jagSlope = 0.0, wave = max(len * 0.3, 14.0), weight = uCrackle * (1.5 + len * 0.05) * (c == 0 ? 1.0 : 1.5);
-    for (int o = 0; o < 3; o++) { mat2 jac; float n = drift(vec2(s / wave + info.z * 3.0, t * (1.4 + float(o) * 1.1)), seed + uint(o), jac).x; jag += n * weight; jagSlope += jac[0].x * weight / wave; wave *= 0.42; weight *= 0.4; }
-    float offset = (info.x + jag) * taper, offsetSlope = (info.x + jag) * bendSlope + jagSlope * taper, across = (h - offset) / sqrt(1.0 + offsetSlope * offsetSlope);
-    float gap = length(vec2(beyond, across)), w = uThickness * (c == 0 ? 0.9 : 0.6); vec2 g = glowShape(gap, gap, w); float k = info.y * (c == 0 ? 1.0 : 0.45);
-    light += (uColor * g.x + uGlowColor * g.y * uGlow) * k; energy += (g.x + g.y * uGlow) * k; hot += exp(-gap * gap / (w * w * 0.16)) * k * (c == 0 ? 1.0 : 0.0);
-  }
+
+float getImgFrame(vec2 uv, float th) {
+  float frame = 1.0;
+  frame *= smoothstep(0.0, th, uv.y);
+  frame *= 1.0 - smoothstep(1.0 - th, 1.0, uv.y);
+  frame *= smoothstep(0.0, th, uv.x);
+  frame *= 1.0 - smoothstep(1.0 - th, 1.0, uv.x);
+  return frame;
+}
+
+float blurEdge3x3(sampler2D tex, vec2 uv, vec2 dudx, vec2 dudy, float radius, float centerSample) {
+  vec2 texel = 1.0 / vec2(textureSize(tex, 0));
+  vec2 r = radius * texel;
+  float sum = 4.0 * centerSample;
+  sum += 2.0 * textureGrad(tex, uv + vec2(0.0, -r.y), dudx, dudy).r;
+  sum += 2.0 * textureGrad(tex, uv + vec2(0.0, r.y), dudx, dudy).r;
+  sum += 2.0 * textureGrad(tex, uv + vec2(-r.x, 0.0), dudx, dudy).r;
+  sum += 2.0 * textureGrad(tex, uv + vec2(r.x, 0.0), dudx, dudy).r;
+  sum += textureGrad(tex, uv + vec2(-r.x, -r.y), dudx, dudy).r;
+  sum += textureGrad(tex, uv + vec2(r.x, -r.y), dudx, dudy).r;
+  sum += textureGrad(tex, uv + vec2(-r.x, r.y), dudx, dudy).r;
+  sum += textureGrad(tex, uv + vec2(r.x, r.y), dudx, dudy).r;
+  return sum / 16.0;
 }
 
 void main() {
-  vec2 p = vec2(vUv.x, 1.0 - vUv.y) * uResolution; float t = uTime; vec3 light = vec3(0.0); float energy = 0.0, hot = 0.0;
-  float surge; vec2 pr = p - ripple(p, surge);
-  float k = uMorph >= 1.0 ? 1.0 : smoothstep(0.0, 1.0, clamp(uMorph * 1.7 - 0.35 + 0.35 * wobble(p / uUnit * 0.018, 41u), 0.0, 1.0));
-  float transit = uMorph >= 1.0 ? 0.0 : sin(3.14159265 * uMorph); float base = shape(pr, k);
-  vec2 toHover = p - uHover.xy;
-  float heat = min(uHover.z * exp(-dot(toHover, toHover) / (uHoverRadius * uHoverRadius)) + surge * 1.4 + transit * 0.5, 2.0);
-  float heatCap = min(uHover.z + uPulseBoost * 1.4 + transit * 0.5, 2.0);
-  float breath = 1.0 + uFlicker * 0.6 * wobble(vec2(t * 2.1, 7.0), 3u);
-  float grow = uPresence, edge = abs(base); vec2 halo = aura(pr, k); float ink = uInk;
-  float bloom = (halo.x * 0.16 + halo.y * 0.08) * (1.0 - ink * 0.65) * uGlow * (1.0 + heat * 1.2);
-  float body = smoothstep(0.75, -0.75, base) * uFill * (0.06 + 1.2 * min(halo.x, 1.0)) * (1.0 + heat * 0.5);
-  light += uGlowColor * bloom * grow * grow; energy += bloom * grow * grow;
-  float reachScale = mix(0.15, 1.0, grow) * (1.0 + heat * 0.9), reach = (uUnit * uBend * 16.0 + uCrackle * 3.0) * (1.0 + heatCap * 0.9) + uThickness * 20.0 + 8.0;
-  if (edge < reach && grow > 0.0) {
-    float fade = smoothstep(reach, reach * 0.55, edge); vec2 q = pr / uUnit;
-    float count = min(uStrands + heat * 2.5, 6.0), limit = min(uStrands + heatCap * 2.5, 6.0);
-    for (int i = 0; i < 6; i++) {
-      float fi = float(i); if (fi >= limit) break; float present = clamp(count - fi, 0.0, 1.0); if (present <= 0.0) continue;
-      uint seed = uint(i) * 7u + 3u; mat2 jac; vec2 sway; float lead = i == 0 ? 1.0 : 0.0;
-      vec2 warped = pr + wander(pr, t * (1.0 + fi * 0.19), seed, reachScale * mix(0.6 + fi * 0.2, 0.7, lead), jac, sway);
-      float dw = shape(warped, k); vec2 slope = vec2(shape(warped + vec2(1.0, 0.0), k), shape(warped + vec2(0.0, 1.0), k)) - dw;
-      float d = dw / max(length(slope + jac * slope), 0.3), spread = shape(pr + sway, k);
-      float swell = 0.5 + 0.5 * wobble(q * 0.06 + vec2(t * 0.9, fi * 5.1 - t * 0.6), seed + 8u);
-      float w = uThickness * mix(0.5, 1.0, lead) * (0.5 + swell);
-      float vis = mix(0.3 + 0.45 * smoothstep(-0.25, 0.2, wobble(q * 0.035 + vec2(t * 0.21, fi * 3.7), seed + 5u)), 1.0, lead);
-      float spark = 1.0 - uFlicker * 0.3 * (0.5 + 0.5 * wobble(vec2(t * 6.0, fi * 2.3), seed + 6u));
-      float weight = max(vis, heat * 0.85) * spark * fade * present * (0.7 + 0.6 * swell);
-      vec2 g = glowShape(d, spread, w) * weight; float soft = mix(1.0, mix(0.5, 1.0, lead), ink);
-      vec3 stroke = mix(uColor, uGlowColor, ink * (1.0 - lead) * 0.65); float haze = uGlow * (1.0 + heat) * (1.0 - ink * 0.7);
-      light += stroke * g.x * soft + uGlowColor * g.y * haze; energy += g.x * soft + g.y * haze; hot += exp(-d * d / (w * w * 0.16)) * lead * weight;
-    }
-    light *= grow; energy *= grow;
-  }
-  for (int i = 0; i < ${EL_ARCS}; i++) addArc(pr, uArcEnds[i], uArcShape[i], t, light, energy, hot);
-  float gain = uIntensity * breath * (1.0 + heat * 0.45) * (1.0 + uFlash * 0.3) * 1.4, alpha = 1.0 - exp(-energy * gain);
-  vec3 color = mix(1.0 - exp(-light * gain), alpha * light / max(energy, 1e-4), ink);
-  color = mix(color, vec3(alpha), clamp(hot * grow, 0.0, 1.0) * ink * 0.85);
-  float tint = (1.0 - exp(-body * gain * 1.2)) * grow * grow * (1.0 - ink * 0.82);
-  color += uGlowColor * tint * (1.0 - alpha); alpha += tint * (1.0 - alpha);
-  float grain = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
-  alpha = clamp(alpha + grain, 0.0, 1.0); fragColor = vec4(clamp(color + grain, 0.0, alpha), alpha);
+  const float firstFrameOffset = 2.8;
+  float t = 0.3 * (u_time + firstFrameOffset);
+
+  vec2 uv = v_imageUV;
+  vec2 dudx = dFdx(v_imageUV);
+  vec2 dudy = dFdy(v_imageUV);
+  vec4 img = textureGrad(u_image, uv, dudx, dudy);
+
+  float cycleWidth = u_repetition;
+
+  vec2 rotatedUV = uv - vec2(0.5);
+  float angle = (-u_angle + 70.0) * PI / 180.0;
+  float cosA = cos(angle);
+  float sinA = sin(angle);
+  rotatedUV = vec2(rotatedUV.x * cosA - rotatedUV.y * sinA, rotatedUV.x * sinA + rotatedUV.y * cosA) + vec2(0.5);
+
+  float edge = blurEdge3x3(u_image, uv, dudx, dudy, 6.0, img.r);
+  edge = pow(edge, 1.6);
+  edge *= smoothstep(0.0, 0.4, u_contour);
+
+  float opacity = img.g * getImgFrame(v_imageUV, 0.0);
+  float depth = img.r;
+
+  float diagBLtoTR = rotatedUV.x - rotatedUV.y;
+  float diagTLtoBR = rotatedUV.x + rotatedUV.y;
+
+  vec3 color1 = mix(vec3(0.98, 0.98, 1.0), vec3(0.9, 0.9, 0.93), u_light);
+  vec3 color2 = vec3(0.1, 0.1, 0.1 + 0.1 * smoothstep(0.7, 1.3, diagTLtoBR));
+
+  vec2 gradUV = uv - 0.5 - u_tilt * vec2(0.18, -0.12);
+  float dist = length(gradUV + vec2(0.0, 0.2 * diagBLtoTR));
+  gradUV = rotate2D(gradUV, (0.25 - 0.2 * diagBLtoTR) * PI);
+  float direction = gradUV.x;
+
+  float bump = pow(1.8 * dist, 1.2);
+  bump = 1.0 - bump;
+  bump *= pow(uv.y, 0.3);
+
+  float thinStrip1 = 0.12 / cycleWidth * (1.0 - 0.4 * bump);
+  float thinStrip2 = 0.07 / cycleWidth * (1.0 + 0.4 * bump);
+  float wideStrip = 1.0 - thinStrip1 - thinStrip2;
+
+  float noise = snoise2(uv - t);
+  edge += (1.0 - edge) * u_distortion * noise;
+
+  direction += diagBLtoTR;
+  direction -= 2.0 * noise * diagBLtoTR * (smoothstep(0.0, 1.0, edge) * (1.0 - smoothstep(0.0, 1.0, edge)));
+  direction *= mix(1.0, 1.0 - edge, smoothstep(0.5, 1.0, u_contour));
+  direction -= 1.7 * edge * smoothstep(0.5, 1.0, u_contour);
+  direction += 0.2 * pow(u_contour, 4.0) * (1.0 - smoothstep(0.0, 1.0, edge));
+
+  bump *= clamp(pow(uv.y, 0.1), 0.3, 1.0);
+  direction *= 0.1 + (1.1 - edge) * bump;
+  direction *= 0.4 + 0.6 * (1.0 - smoothstep(0.5, 1.0, edge));
+  direction += 0.18 * (smoothstep(0.1, 0.2, uv.y) * (1.0 - smoothstep(0.2, 0.4, uv.y)));
+  direction += 0.03 * (smoothstep(0.1, 0.2, 1.0 - uv.y) * (1.0 - smoothstep(0.2, 0.4, 1.0 - uv.y)));
+  direction *= 0.5 + 0.5 * pow(uv.y, 2.0);
+  direction *= cycleWidth;
+  direction -= t + dot(u_tilt, vec2(0.35, 0.2));
+
+  float colorDispersion = clamp(1.0 - bump, 0.0, 1.0);
+  float dispersionRed = colorDispersion;
+  dispersionRed += 0.03 * bump * noise;
+  dispersionRed += 5.0 * (smoothstep(-0.1, 0.2, uv.y) * (1.0 - smoothstep(0.1, 0.5, uv.y))) * (smoothstep(0.4, 0.6, bump) * (1.0 - smoothstep(0.4, 1.0, bump)));
+  dispersionRed -= diagBLtoTR;
+
+  float dispersionBlue = colorDispersion * 1.3;
+  dispersionBlue += (smoothstep(0.0, 0.4, uv.y) * (1.0 - smoothstep(0.1, 0.8, uv.y))) * (smoothstep(0.4, 0.6, bump) * (1.0 - smoothstep(0.4, 0.8, bump)));
+  dispersionBlue -= 0.2 * edge;
+
+  dispersionRed *= u_shiftRed / 20.0;
+  dispersionBlue *= u_shiftBlue / 20.0;
+
+  float softness = 0.05 * u_softness;
+  float blur = softness + 0.5 * smoothstep(1.0, 10.0, u_repetition) * smoothstep(0.0, 1.0, edge);
+  float smallCanvas = 1.0 - smoothstep(100.0, 500.0, min(u_resolution.x, u_resolution.y));
+  blur += smallCanvas * smoothstep(0.0, 1.0, edge);
+  float rExtraBlur = softness * (0.05 + 0.1 * (u_shiftRed / 20.0) * bump);
+  float gExtraBlur = softness * 0.05 / max(0.001, abs(1.0 - diagBLtoTR));
+
+  vec3 w = vec3(thinStrip1 * cycleWidth, thinStrip2 * cycleWidth, wideStrip);
+  w[1] -= 0.02 * smoothstep(0.0, 1.0, edge + bump);
+  float stripeR = fract(direction + dispersionRed);
+  float r = getColorChanges(color1.r, color2.r, stripeR, w, blur + fwidth(stripeR) + rExtraBlur, bump, u_colorTint.r);
+  float stripeG = fract(direction);
+  float g = getColorChanges(color1.g, color2.g, stripeG, w, blur + fwidth(stripeG) + gExtraBlur, bump, u_colorTint.g);
+  float stripeB = fract(direction - dispersionBlue);
+  float b = getColorChanges(color1.b, color2.b, stripeB, w, blur + fwidth(stripeB), bump, u_colorTint.b);
+
+  vec3 sheen = mix(vec3(1.0), u_colorTint.rgb, 0.45 * u_colorTint.a);
+  r *= sheen.r;
+  g *= sheen.g;
+  b *= sheen.b;
+
+  float rim = smoothstep(0.78, 1.0, depth) * u_light;
+  r *= 1.0 - rim * 0.62;
+  g *= 1.0 - rim * 0.62;
+  b *= 1.0 - rim * 0.58;
+
+  float pour = u_reveal * 1.25 - 0.1;
+  opacity *= smoothstep(1.0 - pour, 1.15 - pour, depth) * smoothstep(0.0, 0.25, u_reveal);
+
+  vec3 color = vec3(r, g, b) * opacity;
+  vec3 back = u_colorBack.rgb * u_colorBack.a;
+  color += back * (1.0 - opacity);
+  opacity += u_colorBack.a * (1.0 - opacity);
+  color += 1.0 / 256.0 * (fract(sin(dot(0.014 * gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453123) - 0.5);
+  fragColor = vec4(color, opacity);
 }`;
 
-function mountElectricLogo(container, opts) {
-  if (!container) return () => {};
-  const settings = {
-    src: "./logo.png",
-    color: "#ecc7ff",
-    glowColor: "#558fe7",
-    scale: 0.7,
-    intensity: 1,
-    glow: 1,
-    thickness: 1.5,
-    strands: 4,
-    bend: 0.6,
-    crackle: 1.5,
-    arcs: 1,
-    flicker: 0.6,
-    fill: 0,
-    speed: 2.5,
-    interactive: true,
-    cursorIntensity: 0.75,
-    cursorRadius: 100,
-    theme: "dark",
-    ...opts
+const mpParseColor = (() => {
+  let ctx = null;
+  return (value, fallback) => {
+    if (typeof document === "undefined") return fallback;
+    ctx ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (!ctx) return fallback;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = "rgba(0, 0, 0, 0)";
+    ctx.fillStyle = String(value);
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return [r / 255, g / 255, b / 255, a / 255];
   };
+})();
 
-  let currentShape = null;
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  img.decoding = "async";
-  img.onload = () => {
-    try {
-      const traced = elTraceShape(img);
-      if (traced) currentShape = traced;
-    } catch {
-      currentShape = null;
+function createFallbackHypercubeCanvas() {
+  const cnv = document.createElement("canvas");
+  cnv.width = 512;
+  cnv.height = 512;
+  const ctx = cnv.getContext("2d");
+  ctx.clearRect(0, 0, 512, 512);
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 18;
+  ctx.lineJoin = "round";
+  ctx.strokeRect(110, 110, 292, 292);
+  ctx.strokeRect(178, 178, 156, 156);
+  ctx.beginPath();
+  ctx.moveTo(110, 110); ctx.lineTo(178, 178);
+  ctx.moveTo(402, 110); ctx.lineTo(334, 178);
+  ctx.moveTo(110, 402); ctx.lineTo(178, 334);
+  ctx.moveTo(402, 402); ctx.lineTo(334, 334);
+  ctx.stroke();
+  return cnv;
+}
+
+const mpLoadImage = src =>
+  new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("MetallicPaint: failed to load image"));
+    img.src = src;
+  });
+
+const mpDrawImageSource = async src => {
+  try {
+    const img = await mpLoadImage(src);
+    let width = img.naturalWidth || img.width || MP_MAX_SIDE;
+    let height = img.naturalHeight || img.height || MP_MAX_SIDE;
+    const longest = Math.max(width, height);
+    const fit = clampNum(1024 / longest, 1, MP_MAX_SIDE / longest);
+    width = Math.max(1, Math.round(width * fit));
+    height = Math.max(1, Math.round(height * fit));
+    const cnv = document.createElement("canvas");
+    cnv.width = width;
+    cnv.height = height;
+    const ctx = cnv.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, width, height);
+    const data = ctx.getImageData(0, 0, width, height);
+    let transparentCount = 0;
+    for (let i = 3; i < data.data.length; i += 4) {
+      if (data.data[i] < 245) transparentCount++;
+    }
+    if (transparentCount < (width * height) * 0.02) {
+      // Opaque image: key out dark backdrop so bright hypercube lines remain opaque
+      for (let i = 0; i < data.data.length; i += 4) {
+        const lum = Math.max(data.data[i], data.data[i + 1], data.data[i + 2]);
+        data.data[i + 3] = Math.round(clampNum((lum - 36) / 60, 0, 1) * 255);
+      }
+      ctx.putImageData(data, 0, 0);
+    }
+    return cnv;
+  } catch {
+    return createFallbackHypercubeCanvas();
+  }
+};
+
+const mpNextTask = () =>
+  new Promise(resolve => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      ch.port1.close();
+      resolve();
+    };
+    ch.port2.postMessage(0);
+  });
+
+const mpPreparePoisson = (mask, width, height) => {
+  const interior = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!mask[i]) continue;
+      const boundary =
+        x === 0 || y === 0 || x === width - 1 || y === height - 1 ||
+        !mask[i - 1] || !mask[i + 1] || !mask[i - width] || !mask[i + width] ||
+        !mask[i - width - 1] || !mask[i - width + 1] || !mask[i + width - 1] || !mask[i + width + 1];
+      if (!boundary) interior.push(i);
+    }
+  }
+  const field = new Float32Array(width * height);
+  const red = [];
+  const black = [];
+  interior.forEach(i => (((i % width) + Math.floor(i / width)) % 2 === 0 ? red.push(i) : black.push(i)));
+  const relax = list => {
+    for (let k = 0; k < list.length; k++) {
+      const i = list[k];
+      const sum = field[i + 1] + field[i - 1] + field[i - width] + field[i + width];
+      field[i] = 1.9 * ((0.01 + sum) / 4) - 0.9 * field[i];
     }
   };
-  img.src = settings.src;
+  const peak = () => {
+    let top = 0;
+    interior.forEach(i => {
+      if (field[i] > top) top = field[i];
+    });
+    return top || 1;
+  };
+  return { field, red, black, relax, peak };
+};
 
-  const renderer = new Renderer({
-    dpr: Math.min(window.devicePixelRatio || 1, 2),
-    alpha: true,
-    premultipliedAlpha: true,
-    antialias: false
-  });
-  const gl = renderer.gl;
-  if (!renderer.isWebgl2) {
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
-    return () => {};
+const mpSolvePoisson = async (mask, width, height, live) => {
+  const { field, red, black, relax, peak } = mpPreparePoisson(mask, width, height);
+  await mpNextTask();
+  if (!live()) return null;
+  const batch = clampNum(Math.floor(MP_RELAX_BUDGET / Math.max(1, red.length + black.length)), 1, 8);
+  for (let iteration = 0; iteration < 40; iteration++) {
+    relax(red);
+    relax(black);
+    if (iteration % batch === batch - 1 && iteration < 39) {
+      await mpNextTask();
+      if (!live()) return null;
+    }
   }
-  gl.clearColor(0, 0, 0, 0);
-  const canvas = gl.canvas;
-  canvas.style.display = "block";
-  canvas.style.width = "100%";
-  canvas.style.height = "100%";
+  return { field, peak: peak() };
+};
+
+const mpReadMask = (source, workW, workH) => {
+  const small = document.createElement("canvas");
+  small.width = workW;
+  small.height = workH;
+  const smallCtx = small.getContext("2d", { willReadFrequently: true });
+  smallCtx.drawImage(source, 0, 0, workW, workH);
+  const smallData = smallCtx.getImageData(0, 0, workW, workH).data;
+  const mask = new Uint8Array(workW * workH);
+  for (let i = 0; i < mask.length; i++) mask[i] = smallData[i * 4 + 3] > 20 ? 1 : 0;
+  return { small, smallCtx, mask };
+};
+
+const mpDrawDepth = async ({ small, smallCtx, mask }, { field, peak }, workW, workH, width, height, live) => {
+  const gradient = smallCtx.createImageData(workW, workH);
+  for (let i = 0; i < mask.length; i++) {
+    const p = i * 4;
+    const value = mask[i] ? 255 * (1 - field[i] / peak) : 255;
+    gradient.data[p] = value;
+    gradient.data[p + 1] = value;
+    gradient.data[p + 2] = value;
+    gradient.data[p + 3] = mask[i] ? 255 : 0;
+  }
+  smallCtx.putImageData(gradient, 0, 0);
+
+  const out = document.createElement("canvas");
+  out.width = width;
+  out.height = height;
+  const outCtx = out.getContext("2d", { willReadFrequently: true });
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = "high";
+  if (width <= workW || height <= workH) {
+    outCtx.drawImage(small, 0, 0, workW, workH, 0, 0, width, height);
+    return outCtx.getImageData(0, 0, width, height);
+  }
+  const image = outCtx.createImageData(width, height);
+  const rows = Math.max(1, Math.floor(MP_STRIP_PIXELS / width));
+  for (let y = 0; y < height; y += rows) {
+    const strip = Math.min(rows, height - y);
+    outCtx.save();
+    outCtx.beginPath();
+    outCtx.rect(0, y, width, strip);
+    outCtx.clip();
+    outCtx.drawImage(small, 0, 0, workW, workH, 0, 0, width, height);
+    outCtx.restore();
+    image.data.set(outCtx.getImageData(0, y, width, strip).data, y * width * 4);
+    if (y + strip < height) {
+      await mpNextTask();
+      if (!live()) return null;
+    }
+  }
+  return image;
+};
+
+const mpPackChannels = async (result, source, width, height, live) => {
+  const original = source.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
+  const bounds = [width, height, -1, -1];
+  const rows = Math.max(1, Math.floor(MP_STRIP_PIXELS / width));
+  for (let y = 0, i = 0; y < height; y++) {
+    if (y && y % rows === 0) {
+      await mpNextTask();
+      if (!live()) return null;
+    }
+    for (let x = 0; x < width; x++, i += 4) {
+      const alpha = original[i + 3];
+      if (alpha === 0) {
+        result.data[i] = 255;
+        result.data[i + 1] = 0;
+      } else {
+        result.data[i] = result.data[i + 3] === 0 ? 0 : result.data[i];
+        result.data[i + 1] = alpha;
+        if (x < bounds[0]) bounds[0] = x;
+        if (x > bounds[2]) bounds[2] = x;
+        if (y < bounds[1]) bounds[1] = y;
+        bounds[3] = y;
+      }
+      result.data[i + 2] = 255;
+      result.data[i + 3] = 255;
+    }
+  }
+  return bounds;
+};
+
+const mpProcessShape = async (source, live) => {
+  await mpNextTask();
+  if (!live()) return null;
+  const width = source.width;
+  const height = source.height;
+  const fit = MP_WORKING_SIZE / Math.min(width, height);
+  const workW = Math.max(2, Math.round(width * fit));
+  const workH = Math.max(2, Math.round(height * fit));
+  const work = mpReadMask(source, workW, workH);
+  await mpNextTask();
+  if (!live()) return null;
+  const solved = await mpSolvePoisson(work.mask, workW, workH, live);
+  if (!solved) return null;
+  await mpNextTask();
+  if (!live()) return null;
+  const image = await mpDrawDepth(work, solved, workW, workH, width, height, live);
+  if (!image) return null;
+  await mpNextTask();
+  if (!live()) return null;
+  const bounds = await mpPackChannels(image, source, width, height, live);
+  if (!bounds) return null;
+  return { image, bounds };
+};
+
+function mountMetallicPaint(container, opts = {}) {
+  if (!container) return () => {};
+  container.classList.add("metallic-paint");
+  const canvas = document.createElement("canvas");
+  canvas.className = "metallic-paint-canvas";
   container.appendChild(canvas);
 
-  const makeSlot = () => ({
-    shape: null,
-    field: new Texture(gl, {
-      image: new Float32Array([1000]), width: 1, height: 1,
-      internalFormat: gl.R16F, format: gl.RED, type: gl.FLOAT,
-      minFilter: gl.LINEAR, magFilter: gl.LINEAR, generateMipmaps: false, flipY: false, unpackAlignment: 1
-    }),
-    glow: new Texture(gl, {
-      image: new Float32Array([0, 0]), width: 1, height: 1,
-      internalFormat: gl.RG16F, format: gl.RG, type: gl.FLOAT,
-      minFilter: gl.LINEAR, magFilter: gl.LINEAR, generateMipmaps: false, flipY: false, unpackAlignment: 1
-    })
-  });
-  const slots = [makeSlot(), makeSlot()];
-  const arcEnds = Array.from({ length: EL_ARCS * 4 }, () => 0);
-  const arcShape = Array.from({ length: EL_ARCS * 4 }, () => 0);
-  const pulseData = Array.from({ length: EL_PULSES * 4 }, () => 0);
-
-  const uniforms = {
-    tFieldFrom: { value: slots[1].field }, tGlowFrom: { value: slots[1].glow },
-    tFieldTo: { value: slots[0].field }, tGlowTo: { value: slots[0].glow },
-    uMapFrom: { value: [0, 0, 1, 0] }, uSizeFrom: { value: [1, 1, 1, 1] },
-    uMapTo: { value: [0, 0, 1, 0] }, uSizeTo: { value: [1, 1, 1, 1] },
-    uMorph: { value: 1 }, uResolution: { value: [1, 1] }, uUnit: { value: 1 },
-    uTime: { value: 0 }, uPresence: { value: 0 }, uHover: { value: [0, 0, 0] },
-    uHoverRadius: { value: 120 }, uPulses: { value: pulseData },
-    uPulseBoost: { value: 0 }, uFlash: { value: 0 },
-    uColor: { value: [1, 1, 1] }, uGlowColor: { value: [0.33, 0.56, 0.9] },
-    uIntensity: { value: 1 }, uGlow: { value: 1 }, uThickness: { value: 1.5 },
-    uStrands: { value: 4 }, uBend: { value: 0.6 }, uCrackle: { value: 1.5 },
-    uFlicker: { value: 0.6 }, uFill: { value: 0 }, uInk: { value: 0 },
-    uArcEnds: { value: arcEnds }, uArcShape: { value: arcShape }
-  };
-
-  const mesh = new Mesh(gl, {
-    geometry: new Triangle(gl),
-    program: new Program(gl, { vertex: EL_VERTEX, fragment: EL_FRAGMENT, uniforms, depthTest: false, depthWrite: false })
-  });
-
-  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const pointer = { x: 0, y: 0, over: false };
-  const hover = { x: 0, y: 0, vx: 0, vy: 0, power: 0 };
-  const sparks = [];
-  const pulses = [];
-  let target = 0, pending = null, morph = 1, burst = null, progress = 0, ink = 0;
-  const hues = [[1, 1, 1], [1, 1, 1]];
-  let settled = false, time = 0, width = 1, height = 1, raf = 0, last = performance.now(), visible = true, resizePending = false;
-
-  const loadSlot = (slot, next) => {
-    slot.shape = next;
-    slot.field.image = next.field; slot.field.width = next.width; slot.field.height = next.height; slot.field.needsUpdate = true;
-    slot.glow.image = next.glow; slot.glow.width = next.glowWidth; slot.glow.height = next.glowHeight; slot.glow.needsUpdate = true;
-  };
-
-  const placeLogo = (shape, s) => {
-    const fit = Math.max(1e-4, Math.min((width * s.scale) / shape.logoWidth, (height * s.scale) / shape.logoHeight));
-    return {
-      fit,
-      ox: width / 2 - (shape.pad + shape.logoWidth / 2) * fit,
-      oy: height / 2 - (shape.pad + shape.logoHeight / 2) * fit,
-      unit: (Math.max(shape.logoWidth, shape.logoHeight) * fit) / 100
-    };
-  };
-
-  const applyResize = () => {
-    width = Math.max(1, container.clientWidth);
-    height = Math.max(1, container.clientHeight);
-    renderer.dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(4e6 / (width * height)));
-    renderer.setSize(width, height);
-    uniforms.uResolution.value = [width, height];
-  };
-
-  const startLoop = () => {
-    if (raf || !visible) return;
-    last = performance.now();
-    raf = requestAnimationFrame(renderFrame);
-  };
-
-  function renderFrame(now) {
-    raf = 0;
-    if (resizePending) { resizePending = false; applyResize(); }
-    const s = settings;
-    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
-    last = now;
-
-    if (currentShape && currentShape !== slots[target].shape) pending = currentShape;
-    if (pending && morph >= 1) {
-      if (slots[target].shape) { target = 1 - target; morph = 0; sparks.length = 0; }
-      loadSlot(slots[target], pending);
-      pending = null;
-    }
-    if (morph < 1) morph = Math.min(1, morph + dt / (pending ? 0.3 : 1.6));
-
-    const to = slots[target].shape;
-    const from = morph < 1 ? slots[1 - target].shape : null;
-    if (to) progress = Math.min(1, progress + dt / 1.4);
-    const presence = progress * progress * (3 - 2 * progress);
-
-    if (to) {
-      const near = placeLogo(to, s);
-      const far = from ? placeLogo(from, s) : near;
-      const blend = morph * morph * (3 - 2 * morph);
-      const unit = far.unit + (near.unit - far.unit) * blend;
-
-      const engaged = s.interactive && pointer.over;
-      if (engaged && hover.power < 0.01) {
-        hover.x = pointer.x; hover.y = pointer.y; hover.vx = 0; hover.vy = 0;
-      }
-      hover.vx += ((pointer.x - hover.x) * 120 - hover.vx * 19) * dt;
-      hover.vy += ((pointer.y - hover.y) * 120 - hover.vy * 19) * dt;
-      hover.x += hover.vx * dt; hover.y += hover.vy * dt;
-      hover.power += ((engaged ? 1 : 0) - hover.power) * (1 - Math.exp(-dt / (engaged ? 0.3 : 0.55)));
-
-      time += dt * s.speed * (reducedMotion ? 0.2 : 1);
-      for (let i = sparks.length - 1; i >= 0; i--) {
-        if (time - sparks[i].born > sparks[i].life) sparks.splice(i, 1);
-      }
-
-      const focus = spot => ({
-        x: (spot.x - near.ox) / near.fit,
-        y: (spot.y - near.oy) / near.fit,
-        radius: Math.max(1, s.cursorRadius) / near.fit
-      });
-
-      if (burst && morph >= 1 && s.arcs > 0) {
-        for (let i = 0; i < 3 && sparks.length < EL_ARCS; i++) {
-          const sp = elSpawnArc(to, time, focus(burst));
-          if (sp) sparks.push(sp);
-        }
-      }
-      burst = null;
-
-      if (!reducedMotion && presence > 0.8 && morph >= 1 && sparks.length < EL_ARCS) {
-        const chance = dt * s.speed * s.arcs;
-        if (Math.random() < chance * 6 * hover.power * s.cursorIntensity) {
-          const sp = elSpawnArc(to, time, focus(hover));
-          if (sp) sparks.push(sp);
-        } else if (Math.random() < chance * 2.2) {
-          const sp = elSpawnArc(to, time, null);
-          if (sp) sparks.push(sp);
-        }
-      }
-
-      for (let i = 0; i < EL_ARCS; i++) {
-        const o = i * 4;
-        const sp = sparks[i];
-        if (!sp) { arcShape[o + 1] = 0; continue; }
-        const k = (time - sp.born) / sp.life;
-        arcEnds[o] = near.ox + sp.ax * near.fit;
-        arcEnds[o + 1] = near.oy + sp.ay * near.fit;
-        arcEnds[o + 2] = near.ox + sp.bx * near.fit;
-        arcEnds[o + 3] = near.oy + sp.by * near.fit;
-        arcShape[o] = sp.bow * near.fit;
-        arcShape[o + 1] = Math.sin(Math.PI * clampNum(k, 0, 1)) * presence;
-        arcShape[o + 2] = sp.seed;
-      }
-
-      let boost = 0, flash = 0;
-      for (let i = pulses.length - 1; i >= 0; i--) {
-        if ((now - pulses[i].born) / 1000 > 2) pulses.splice(i, 1);
-      }
-      for (let i = 0; i < EL_PULSES; i++) {
-        const o = i * 4;
-        const p = pulses[i];
-        if (!p) { pulseData[o + 3] = 0; continue; }
-        const age = (now - p.born) / 1000;
-        pulseData[o] = p.x; pulseData[o + 1] = p.y; pulseData[o + 2] = age; pulseData[o + 3] = 1;
-        boost = Math.max(boost, Math.exp(-age * 1.7));
-        flash += Math.exp(-age * 7);
-      }
-
-      const fromSlot = slots[1 - target];
-      uniforms.tFieldTo.value = slots[target].field; uniforms.tGlowTo.value = slots[target].glow;
-      uniforms.tFieldFrom.value = fromSlot.field; uniforms.tGlowFrom.value = fromSlot.glow;
-      uniforms.uMapTo.value = [near.ox, near.oy, near.fit, to.glowOffset];
-      uniforms.uSizeTo.value = [to.width, to.height, to.glowWidth, to.glowHeight];
-      if (from) {
-        uniforms.uMapFrom.value = [far.ox, far.oy, far.fit, from.glowOffset];
-        uniforms.uSizeFrom.value = [from.width, from.height, from.glowWidth, from.glowHeight];
-      }
-      uniforms.uMorph.value = morph; uniforms.uUnit.value = unit; uniforms.uTime.value = time;
-      uniforms.uPresence.value = presence;
-      uniforms.uHover.value = [hover.x, hover.y, hover.power * Math.max(0, s.cursorIntensity)];
-      uniforms.uHoverRadius.value = Math.max(1, s.cursorRadius);
-      uniforms.uPulseBoost.value = boost; uniforms.uFlash.value = flash;
-
-      const targets = [hexToRgb(s.color), hexToRgb(s.glowColor)];
-      const shift = settled ? 1 - Math.exp(-dt / 0.35) : 1;
-      settled = true;
-      for (let i = 0; i < 2; i++) for (let c = 0; c < 3; c++) hues[i][c] += (targets[i][c] - hues[i][c]) * shift;
-
-      uniforms.uColor.value = hues[0].slice(); uniforms.uGlowColor.value = hues[1].slice();
-      uniforms.uIntensity.value = s.intensity; uniforms.uGlow.value = s.glow;
-      uniforms.uThickness.value = s.thickness;
-      uniforms.uStrands.value = clampNum(Math.round(s.strands), 1, 6);
-      uniforms.uBend.value = s.bend; uniforms.uCrackle.value = s.crackle;
-      uniforms.uFlicker.value = reducedMotion ? 0 : s.flicker;
-      ink += ((s.theme === "light" ? 1 : 0) - ink) * (1 - Math.exp(-dt / 0.25));
-      uniforms.uFill.value = s.fill; uniforms.uInk.value = ink;
-      renderer.render({ scene: mesh });
-    }
-    if (visible) raf = requestAnimationFrame(renderFrame);
+  const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
+  if (!gl) {
+    canvas.remove();
+    return () => {};
   }
 
-  const onMove = e => {
-    const r = container.getBoundingClientRect();
-    pointer.x = e.clientX - r.left; pointer.y = e.clientY - r.top; pointer.over = true;
+  const compileSh = (type, src) => {
+    const sh = gl.createShader(type);
+    if (!sh) return null;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    return sh;
   };
-  const onDown = e => {
-    onMove(e);
-    if (!settings.interactive || reducedMotion) return;
-    pulses.push({ x: pointer.x, y: pointer.y, born: performance.now() });
-    if (pulses.length > EL_PULSES) pulses.shift();
-    burst = { x: pointer.x, y: pointer.y };
+
+  const vs = compileSh(gl, gl.VERTEX_SHADER, MP_VERTEX);
+  const fs = compileSh(gl, gl.FRAGMENT_SHADER, MP_FRAGMENT);
+  const program = gl.createProgram();
+  if (!vs || !fs || !program) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    gl.deleteProgram(program);
+    canvas.remove();
+    return () => {};
+  }
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    canvas.remove();
+    return () => {};
+  }
+
+  gl.useProgram(program);
+  const uniforms = {};
+  const uCount = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < uCount; i++) {
+    const info = gl.getActiveUniform(program, i);
+    if (info) uniforms[info.name] = gl.getUniformLocation(program, info.name);
+  }
+  gl.uniform1i(uniforms.u_image, 0);
+
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 0, 255, 255]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  const settings = {
+    imageSrc: opts.imageSrc ?? "./logo.png",
+    tint: mpParseColor(opts.color ?? "#bae6fd", [0.73, 0.9, 0.99, 1]),
+    back: mpParseColor(opts.backgroundColor ?? "transparent", [0, 0, 0, 0]),
+    density: clampNum(opts.density ?? 2.2, 0.5, 12),
+    softness: clampNum(opts.softness ?? 0.12, 0, 1),
+    dispersion: clampNum(opts.dispersion ?? 0.35, -1, 1),
+    distortion: clampNum(opts.distortion ?? 0.08, 0, 1),
+    edgeBend: clampNum(opts.edgeBend ?? 0.65, 0, 1),
+    angle: opts.angle ?? 70,
+    speed: opts.speed ?? 1.2,
+    scale: Math.max(0.05, opts.scale ?? 0.95),
+    rotation: opts.rotation ?? 0,
+    mouseTilt: clampNum(opts.mouseTilt ?? 0.65, 0, 1.5),
+    lightMode: opts.lightMode ?? false,
+    intro: opts.intro ?? true,
+    paused: opts.paused ?? false,
+    dpr: opts.dpr
   };
-  const onLeave = () => { pointer.over = false; };
 
-  container.addEventListener("pointermove", onMove);
-  container.addEventListener("pointerdown", onDown);
-  container.addEventListener("pointerleave", onLeave);
-  container.addEventListener("pointercancel", onLeave);
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const mpState = {
+    raf: 0,
+    last: 0,
+    time: 0,
+    visible: true,
+    pending: false,
+    hasImage: false,
+    imageAspect: 1,
+    imageWidth: 1,
+    imageHeight: 1,
+    bounds: null,
+    width: 0,
+    height: 0,
+    revealStart: -1,
+    reveal: settings.intro && !reduce ? 0 : 1,
+    tiltX: 0,
+    tiltY: 0,
+    velocityX: 0,
+    velocityY: 0,
+    targetX: 0,
+    targetY: 0,
+    alive: true
+  };
 
-  const ro = new ResizeObserver(() => { resizePending = true; startLoop(); });
+  const resize = () => {
+    const rect = container.getBoundingClientRect();
+    const base = settings.dpr ?? Math.min(window.devicePixelRatio || 1, 2);
+    let ratio = Math.max(base, 2);
+    const pixels = rect.width * rect.height * ratio * ratio;
+    if (pixels > MP_MAX_PIXELS) ratio *= Math.sqrt(MP_MAX_PIXELS / pixels);
+    const w = Math.max(1, Math.round(rect.width * ratio));
+    const h = Math.max(1, Math.round(rect.height * ratio));
+    if (w === mpState.width && h === mpState.height) return;
+    mpState.width = w;
+    mpState.height = h;
+    canvas.width = w;
+    canvas.height = h;
+    gl.viewport(0, 0, w, h);
+  };
+
+  const draw = () => {
+    if (mpState.pending || !mpState.hasImage) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    gl.useProgram(program);
+    gl.uniform2f(uniforms.u_resolution, mpState.width, mpState.height);
+    gl.uniform1f(uniforms.u_time, mpState.time);
+    gl.uniform1f(uniforms.u_imageAspect, mpState.imageAspect);
+    gl.uniform1f(uniforms.u_scale, settings.scale);
+    gl.uniform1f(uniforms.u_rotation, settings.rotation);
+    gl.uniform4f(uniforms.u_colorBack, settings.back[0], settings.back[1], settings.back[2], settings.back[3]);
+    gl.uniform4f(uniforms.u_colorTint, settings.tint[0], settings.tint[1], settings.tint[2], settings.tint[3]);
+    gl.uniform1f(uniforms.u_softness, settings.softness);
+    gl.uniform1f(uniforms.u_repetition, settings.density);
+    gl.uniform1f(uniforms.u_shiftRed, settings.dispersion);
+    gl.uniform1f(uniforms.u_shiftBlue, settings.dispersion);
+    gl.uniform1f(uniforms.u_distortion, settings.distortion);
+    gl.uniform1f(uniforms.u_contour, settings.edgeBend);
+    gl.uniform1f(uniforms.u_angle, settings.angle);
+    gl.uniform2f(uniforms.u_tilt, mpState.tiltX, mpState.tiltY);
+    gl.uniform1f(uniforms.u_reveal, mpState.reveal);
+    gl.uniform1f(uniforms.u_light, settings.lightMode ? 1 : 0);
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindVertexArray(vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+
+  const wake = () => {
+    if (!mpState.raf && mpState.alive && mpState.visible) {
+      mpState.raf = requestAnimationFrame(frame);
+    }
+  };
+
+  function frame(now) {
+    mpState.raf = 0;
+    if (!mpState.alive) return;
+    const dt = mpState.last ? Math.min(0.05, (now - mpState.last) / 1000) : 1 / 60;
+    mpState.last = now;
+    const moving = !settings.paused && !reduce && settings.speed !== 0;
+    if (moving) mpState.time += dt * settings.speed;
+
+    let busy = moving;
+    if (mpState.reveal < 1 && !mpState.pending) {
+      if (mpState.revealStart < 0) mpState.revealStart = now;
+      const progress = clampNum((now - mpState.revealStart) / 1600, 0, 1);
+      mpState.reveal = 1 - (1 - progress) ** 3;
+      if (moving) mpState.time += dt * 2.4 * (1 - progress) ** 2;
+      busy = true;
+    }
+
+    const stiffness = 60;
+    const damping = 14;
+    const steps = Math.max(1, Math.ceil(dt / (1 / 240)));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      mpState.velocityX += (stiffness * (mpState.targetX * settings.mouseTilt - mpState.tiltX) - damping * mpState.velocityX) * h;
+      mpState.velocityY += (stiffness * (mpState.targetY * settings.mouseTilt - mpState.tiltY) - damping * mpState.velocityY) * h;
+      mpState.tiltX += mpState.velocityX * h;
+      mpState.tiltY += mpState.velocityY * h;
+    }
+    if (
+      Math.abs(mpState.targetX * settings.mouseTilt - mpState.tiltX) > 0.0005 ||
+      Math.abs(mpState.targetY * settings.mouseTilt - mpState.tiltY) > 0.0005 ||
+      Math.abs(mpState.velocityX) + Math.abs(mpState.velocityY) > 0.0005
+    ) {
+      busy = true;
+    }
+
+    draw();
+    if (busy && mpState.visible) mpState.raf = requestAnimationFrame(frame);
+    else mpState.last = 0;
+  }
+
+  const uploadShape = shape => {
+    mpState.pending = false;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (shape) {
+      const data = shape.image;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      mpState.imageAspect = data.width / data.height;
+      mpState.imageWidth = data.width;
+      mpState.imageHeight = data.height;
+      mpState.bounds = shape.bounds;
+      mpState.hasImage = true;
+    } else {
+      mpState.hasImage = false;
+    }
+    draw();
+    wake();
+  };
+
+  const updateTiltFromClient = (clientX, clientY) => {
+    const rect = container.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    mpState.targetX = clampNum(((clientX - rect.left) / rect.width) * 2 - 1, -1.2, 1.2);
+    mpState.targetY = clampNum(((clientY - rect.top) / rect.height) * 2 - 1, -1.2, 1.2);
+    wake();
+  };
+
+  const onPointerMove = e => updateTiltFromClient(e.clientX, e.clientY);
+  const onTouchMove = e => {
+    if (e.touches?.length) updateTiltFromClient(e.touches[0].clientX, e.touches[0].clientY);
+  };
+
+  const ro = new ResizeObserver(() => {
+    resize();
+    draw();
+    wake();
+  });
   ro.observe(container);
-  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; startLoop(); });
-  io.observe(container);
 
-  applyResize();
-  startLoop();
+  window.addEventListener("pointermove", onPointerMove, { passive: true });
+  window.addEventListener("touchmove", onTouchMove, { passive: true });
+
+  resize();
+  draw();
+
+  if (settings.imageSrc) {
+    mpState.pending = true;
+    mpDrawImageSource(settings.imageSrc)
+      .then(cnv => (mpState.alive && cnv ? mpProcessShape(cnv, () => mpState.alive) : null))
+      .then(shape => {
+        if (mpState.alive && shape) uploadShape(shape);
+      })
+      .catch(() => {
+        if (mpState.alive) uploadShape(null);
+      });
+  }
 
   return () => {
-    visible = false;
-    cancelAnimationFrame(raf);
-    ro.disconnect(); io.disconnect();
-    container.removeEventListener("pointermove", onMove);
-    container.removeEventListener("pointerdown", onDown);
-    container.removeEventListener("pointerleave", onLeave);
-    container.removeEventListener("pointercancel", onLeave);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
-    if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
+    mpState.alive = false;
+    cancelAnimationFrame(mpState.raf);
+    ro.disconnect();
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("touchmove", onTouchMove);
+    gl.deleteTexture(texture);
+    gl.deleteBuffer(vbo);
+    gl.deleteVertexArray(vao);
+    gl.deleteProgram(program);
+    canvas.remove();
   };
 }
 
@@ -1660,7 +1761,7 @@ vec3 light(vec2 u, float fp, float bend, float level, out float halo) {
 
 void main() {
   vec2 res = uResolution, p = (gl_FragCoord.xy - 0.5 * res) / min(res.x, res.y);
-  float level = clamp(uLevel, 0.0, 1.0), appear = smoothstep(0.0, 0.35, uIntro);
+  float level = clampNum(uLevel, 0.0, 1.0), appear = smoothstep(0.0, 0.35, uIntro);
   float span = 0.5 * res.x / min(res.x, res.y);
   vec2 u = p * (0.78 / span) + vec2(0.0, -0.15);
   float fp = 0.5 * max(length(dFdx(u)), length(dFdy(u))), halo, fade = sstep(0.82, 0.55, abs(u.x));
@@ -1706,6 +1807,13 @@ function mountStrands(container, opts = {}) {
     ["uResolution", "uMotion", "uLevel", "uColors", "uCount", "uAmplitude", "uWaviness", "uThickness", "uGlow", "uTaper", "uSpread", "uHueShift", "uIntensity", "uSaturation", "uScale", "uIntro", "uOpacity", "uLean"]
       .map(k => [k, gl.getUniformLocation(prog, k)])
   );
+
+  const hexToRgb = hex => {
+    let h = String(hex || "").replace("#", "");
+    if (h.length === 3) h = h.replace(/./g, c => c + c);
+    const n = parseInt(h.slice(0, 6), 16);
+    return Number.isNaN(n) ? [1, 1, 1] : [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  };
 
   const rgb = props.colors.slice(0, 8).map(hexToRgb);
   const flat = new Float32Array(24);
@@ -1909,6 +2017,7 @@ const PB_MODELS = [
 const PB_EFFORTS = ["Low", "Medium", "High", "Extra", "Max"];
 
 function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffortChange }) {
+  if (!mountEl) return null;
   mountEl.innerHTML = `
     <div class="prompt-bar" id="pbRoot">
       <div class="prompt-bar__menu" id="pbMenu" style="display:none;"></div>
@@ -2186,12 +2295,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
 /* ============================================================
    6. APP STATE, FILE HANDLING & CHAT ENGINE
    ============================================================ */
-if (hasFirebase && !auth) {
-  const fallbackApp = initializeApp(FIREBASE_CONFIG);
-  auth = getAuth(fallbackApp);
-  db = getFirestore(fallbackApp);
-}
-
 function readAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -2394,7 +2497,8 @@ function listenToFirestore(uid) {
 }
 
 async function checkBackendHealth() {
-  const base = $("tunnelUrl").value.trim().replace(/\/+$/, "");
+  const base = $("tunnelUrl")?.value.trim().replace(/\/+$/, "");
+  if (!base) return;
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) throw new Error();
@@ -2408,6 +2512,7 @@ async function checkBackendHealth() {
 
 function renderHistory() {
   const list = $("historyList");
+  if (!list) return;
   list.innerHTML = "";
   appState.sessions.forEach(s => {
     const item = document.createElement("div");
@@ -2434,6 +2539,7 @@ function renderMessages() {
   const sess = getActiveSession();
   const hero = $("heroScreen");
   const feed = $("chatFeed");
+  if (!hero || !feed) return;
 
   if (!sess || sess.messages.length === 0) {
     hero.style.display = "flex";
@@ -2627,46 +2733,13 @@ function bindEvents() {
 }
 
 function init() {
-  localStorage.setItem(URL_KEY, $("tunnelUrl").value.trim());
+  const tunnelEl = $("tunnelUrl");
+  if (tunnelEl) {
+    localStorage.setItem(URL_KEY, tunnelEl.value.trim());
+  }
   closeDrawer();
 
-  mountGlowCursor($("glowCursorMount"), {
-    color: "#38bdf8",
-    secondaryColor: "#818cf8",
-    intensity: 1.35,
-    trailWidth: 3.5,
-    linger: 1.5,
-    glow: 1.25,
-    hotspot: 0.85,
-    followSpeed: 0.65,
-    grain: 0,
-    clickBurst: true,
-    quality: "high"
-  });
-
-  mountElectricLogo($("electricLogoMount"), {
-    src: "./logo.png",
-    color: "#ecc7ff",
-    glowColor: "#558fe7",
-    scale: 0.7,
-    strands: 4,
-    bend: 0.6,
-    crackle: 1.5,
-    arcs: 1,
-    speed: 2.5,
-    interactive: true
-  });
-
-  strandsApi = mountStrands($("voiceStrandsMount"), {
-    colors: ["#d95b56", "#ba5046", "#ffa24c", "#ffe0b3", "#93f1ff", "#3569fa", "#193d9b"],
-    count: 3,
-    speed: 1.1,
-    amplitude: 1.05,
-    glow: 1.1,
-    listening: false,
-    intro: true
-  });
-
+  // Mount PromptBar first so the bottom composer is always visible
   promptBarApi = mountPromptBar($("promptBarMount"), {
     onSend: (text, meta) => sendMessage(text, meta),
     onStop: () => {
@@ -2683,6 +2756,59 @@ function init() {
       $("thinkingToggleBtn").setAttribute("aria-pressed", String(appState.thinkingMode));
     }
   });
+
+  try {
+    mountGlowCursor($("glowCursorMount"), {
+      color: "#38bdf8",
+      secondaryColor: "#818cf8",
+      intensity: 1.5,
+      trailWidth: 5,
+      linger: 1.6,
+      glow: 1.4,
+      hotspot: 0.95,
+      followSpeed: 0.78,
+      grain: 0,
+      clickBurst: true,
+      quality: "high"
+    });
+  } catch (err) {
+    console.warn("GlowCursor skipped:", err);
+  }
+
+  try {
+    mountMetallicPaint($("electricLogoMount"), {
+      imageSrc: "./logo.png",
+      color: "#bae6fd",
+      backgroundColor: "transparent",
+      density: 2.2,
+      softness: 0.12,
+      dispersion: 0.35,
+      distortion: 0.08,
+      edgeBend: 0.65,
+      angle: 70,
+      speed: 1.2,
+      scale: 0.95,
+      rotation: 0,
+      mouseTilt: 0.65,
+      intro: true
+    });
+  } catch (err) {
+    console.warn("MetallicPaint skipped:", err);
+  }
+
+  try {
+    strandsApi = mountStrands($("voiceStrandsMount"), {
+      colors: ["#d95b56", "#ba5046", "#ffa24c", "#ffe0b3", "#93f1ff", "#3569fa", "#193d9b"],
+      count: 3,
+      speed: 1.1,
+      amplitude: 1.05,
+      glow: 1.1,
+      listening: false,
+      intro: true
+    });
+  } catch (err) {
+    console.warn("Strands skipped:", err);
+  }
 
   bindEvents();
   checkBackendHealth();
