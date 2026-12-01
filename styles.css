@@ -4,7 +4,7 @@
   --sky-ice: #bae6fd;
 
   --shell-bg: rgba(4, 9, 20, 0.16);
-  --sidebar-bg: rgba(7, 14, 28, 0.92);
+  --sidebar-bg: rgba(7, 14, 28, 0.94);
   --card-bg: rgba(12, 22, 42, 0.72);
   --card-hover: rgba(24, 42, 74, 0.85);
   --pill-bg: rgba(10, 20, 38, 0.72);
@@ -55,21 +55,13 @@ body {
 /* ============================================================
    GLOW CURSOR FULL-SCREEN BACKGROUND (CLEAR & UNBLURRED)
    ============================================================ */
-.glow-cursor {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100dvh;
-  overflow: hidden;
-  z-index: 0;
-  pointer-events: none;
-}
-
+.glow-cursor,
 .glow-cursor.bg-glow {
   position: fixed;
   inset: 0;
   width: 100vw;
   height: 100dvh;
+  overflow: hidden;
   z-index: 0;
   pointer-events: none;
 }
@@ -335,7 +327,6 @@ body {
 
 /* ============================================================
    ADAPTIVE RESPONSIVE SHELL
-   (No backdrop-blur on main stage so GlowCursor trails stay crisp)
    ============================================================ */
 .app-shell {
   width: min(96vw, 1320px);
@@ -363,7 +354,7 @@ body {
 }
 
 /* ============================================================
-   SIDEBAR DRAWER (ALWAYS CLOSED UNTIL OPENED)
+   SIDEBAR DRAWER (ALWAYS CLOSED UNTIL .open IS ACTIVE)
    ============================================================ */
 .drawer-backdrop {
   position: fixed;
@@ -386,7 +377,7 @@ aside.sidebar {
   left: 0;
   top: 0;
   bottom: 0;
-  width: min(292px, 82vw);
+  width: min(296px, 84vw);
   background: var(--sidebar-bg);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
@@ -394,15 +385,17 @@ aside.sidebar {
   z-index: 40;
   display: flex;
   flex-direction: column;
-  transform: translateX(-104%);
+  transform: translateX(-105%);
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.35s var(--fluid), opacity 0.25s ease;
+  transition: transform 0.35s var(--fluid), opacity 0.25s ease, visibility 0.35s ease;
   overflow: hidden;
   box-shadow: 20px 0 50px rgba(0, 0, 0, 0.55);
 }
 aside.sidebar.open {
   transform: translateX(0);
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
 }
@@ -414,14 +407,31 @@ aside.sidebar.open {
   flex-direction: column;
 }
 
-.sidebar-top {
+.sidebar-top,
+.sidebar-header {
   padding: 18px 16px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
 }
 
-.brand-title {
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.brand-mini-logo {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.brand-title,
+.brand-name {
   font-size: 0.88rem;
   font-weight: 700;
   letter-spacing: 0.16em;
@@ -516,12 +526,57 @@ aside.sidebar.open {
   background: rgba(255, 69, 58, 0.14);
 }
 
-.sidebar-bottom {
+.sidebar-bottom,
+.sidebar-footer {
   padding: 12px;
   border-top: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+
+.sidebar-section {
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 15px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field-label,
+.ios-row-label {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.select-input,
+.text-input,
+.ios-field {
+  width: 100%;
+  background: rgba(4, 10, 22, 0.65);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 7px 10px;
+  color: #ffffff;
+  font-size: 0.8rem;
+  letter-spacing: -0.01em;
+  outline: none;
+  transition: border-color 0.2s ease;
+}
+.select-input:focus,
+.text-input:focus,
+.ios-field:focus {
+  border-color: var(--sky-bright);
+}
+.select-input option,
+.ios-field option {
+  background: #0b172c;
+  color: #ffffff;
 }
 
 .ios-grouped-card {
@@ -541,56 +596,40 @@ aside.sidebar.open {
   border-top: 1px solid var(--hairline);
 }
 
-.ios-row-label {
-  font-size: 0.62rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-tertiary);
-  font-weight: 600;
-}
-
-.ios-field {
-  width: 100%;
-  background: transparent;
-  border: none;
-  color: #ffffff;
-  font-size: 0.8rem;
-  letter-spacing: -0.01em;
-  outline: none;
-}
-.ios-field option {
-  background: #0b172c;
-  color: #ffffff;
-}
-
-.sync-row {
+.sync-row,
+.account-card {
   padding: 9px 11px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: var(--card-bg);
   border: 1px solid var(--hairline);
   border-radius: 15px;
 }
-.sync-meta {
+.sync-meta,
+.account-meta {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.sync-email {
+.sync-email,
+.account-name {
   font-size: 0.76rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 140px;
+  max-width: 150px;
 }
-.sync-sub {
+.sync-sub,
+.account-sub {
   font-size: 0.66rem;
   color: var(--green-ios);
   font-weight: 500;
 }
-.sync-sub.offline {
+.sync-sub.offline,
+.account-sub.offline {
   color: var(--text-secondary);
 }
 
@@ -598,11 +637,12 @@ aside.sidebar.open {
   background: rgba(56, 189, 248, 0.2);
   border: 1px solid var(--hairline-bright);
   color: var(--sky-ice);
-  padding: 5px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
+  flex-shrink: 0;
   transition: all 0.2s var(--spring);
 }
 .btn-sync:hover {
@@ -637,7 +677,8 @@ header.top-bar,
   z-index: 10;
 }
 
-.icon-glass-btn {
+.icon-glass-btn,
+.icon-btn {
   width: 34px;
   height: 34px;
   flex-shrink: 0;
@@ -646,17 +687,21 @@ header.top-bar,
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
   color: var(--sky-ice);
-  display: flex;
+  font-size: 1rem;
+  line-height: 1;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   transition: transform 0.24s var(--spring), background 0.2s ease;
 }
-.icon-glass-btn:hover {
+.icon-glass-btn:hover,
+.icon-btn:hover {
   background: var(--card-hover);
   transform: scale(1.06);
 }
-.icon-glass-btn:active {
+.icon-glass-btn:active,
+.icon-btn:active {
   transform: scale(0.92);
 }
 .icon-glass-btn svg {
@@ -1340,6 +1385,11 @@ header.top-bar,
 }
 .attachment-thumb.visible {
   display: block;
+}
+
+.attachment-doc-icon {
+  font-size: 1.2rem;
+  flex-shrink: 0;
 }
 
 .attachment-text-group {
