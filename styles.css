@@ -399,7 +399,7 @@ body {
    SIDEBAR DRAWER (SHARP, UNBLURRED, CLOSED UNTIL OPENED)
    ============================================================ */
 .drawer-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
   background: rgba(2, 6, 16, 0.45);
   z-index: 30;
@@ -417,12 +417,12 @@ body {
 }
 
 aside.sidebar {
-  position: fixed;
+  position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: min(296px, 84vw);
-  max-width: 100vw;
+  width: min(296px, 84%);
+  max-width: 100%;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--hairline-bright);
   z-index: 100;
@@ -451,10 +451,6 @@ aside.sidebar * {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   filter: none !important;
-}
-
-aside.sidebar.open * {
-  pointer-events: auto;
 }
 
 .sidebar-inner {
