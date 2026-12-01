@@ -1,22 +1,3 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import {
-  getAuth,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signOut
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import {
-  getFirestore,
-  collection,
-  doc,
-  setDoc,
-  deleteDoc,
-  onSnapshot,
-  query,
-  orderBy
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-
 /* ============================================================
    CONFIGURATION & HELPERS
    ============================================================ */
@@ -33,12 +14,7 @@ const hasFirebase = FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY";
 let auth = null;
 let db = null;
 let unsubCloud = null;
-
-if (hasFirebase) {
-  const firebaseApp = initializeApp(FIREBASE_CONFIG);
-  auth = getAuth(firebaseApp);
-  db = getFirestore(firebaseApp);
-}
+let fbMod = null;
 
 const STORAGE_KEY = "tesseract_ui_v3_sessions";
 const URL_KEY = "tesseract_ui_v3_tunnel";
@@ -71,6 +47,17 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function safeCreateShader(gl, type, source) {
+  if (!gl || (type !== gl.VERTEX_SHADER && type !== gl.FRAGMENT_SHADER)) return null;
+  const sh = gl.createShader(type);
+  if (!sh) return null;
+  gl.shaderSource(sh, source);
+  gl.compileShader(sh);
+  if (gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return sh;
+  gl.deleteShader(sh);
+  return null;
+}
+
 const appState = {
   user: null,
   sessions: [],
@@ -84,9 +71,10 @@ const appState = {
 let promptBarApi = null;
 let strandsApi = null;
 let recognitionInstance = null;
+let activeAbortController = null;
 
 /* ============================================================
-   1. GLOW CURSOR BACKGROUND (TOUCH & POINTER RESPONSIVE)
+   1. GLOW CURSOR BACKGROUND (WEBGL2 + 2D FALLBACK)
    ============================================================ */
 const GC_VERTEX = `#version 300 es
 in vec2 aPosition;
@@ -285,6 +273,73 @@ const GC_QUALITY = {
   high: { sim: 160, dye: 768 }
 };
 
+function mountGlowCursor2DFallback(container, canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return () => {};
+  const trail = [];
+  let raf = 0;
+
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.round(container.clientWidth * dpr));
+    canvas.height = Math.max(1, Math.round(container.clientHeight * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+
+  const addPoint = (x, y, burst = false) => {
+    const now = performance.now();
+    trail.push({ x, y, born: now, radius: burst ? 95 : 55 });
+    if (trail.length > 48) trail.shift();
+    if (!raf) raf = requestAnimationFrame(render);
+  };
+
+  function render(now) {
+    raf = 0;
+    ctx.clearRect(0, 0, container.clientWidth, container.clientHeight);
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const p = trail[i];
+      const age = (now - p.born) / 1000;
+      if (age > 1.2) {
+        trail.splice(i, 1);
+        continue;
+      }
+      const alpha = (1 - age / 1.2) * 0.45;
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.radius * (1 + age * 0.5));
+      g.addColorStop(0, `rgba(56, 189, 248, ${alpha})`);
+      g.addColorStop(0.5, `rgba(129, 140, 248, ${alpha * 0.45})`);
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius * (1 + age * 0.5), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (trail.length) raf = requestAnimationFrame(render);
+  }
+
+  const onMove = e => addPoint(e.clientX, e.clientY, false);
+  const onDown = e => addPoint(e.clientX, e.clientY, true);
+  const onTouch = e => {
+    if (e.touches?.length) addPoint(e.touches[0].clientX, e.touches[0].clientY, e.type === "touchstart");
+  };
+
+  window.addEventListener("resize", resize);
+  window.addEventListener("pointermove", onMove, { passive: true });
+  window.addEventListener("pointerdown", onDown, { passive: true });
+  window.addEventListener("touchmove", onTouch, { passive: true });
+  window.addEventListener("touchstart", onTouch, { passive: true });
+  resize();
+
+  return () => {
+    cancelAnimationFrame(raf);
+    window.removeEventListener("resize", resize);
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerdown", onDown);
+    window.removeEventListener("touchmove", onTouch);
+    window.removeEventListener("touchstart", onTouch);
+    canvas.remove();
+  };
+}
+
 function mountGlowCursor(container, opts = {}) {
   if (!container) return () => {};
   const canvas = document.createElement("canvas");
@@ -301,25 +356,14 @@ function mountGlowCursor(container, opts = {}) {
     stencil: false
   });
   if (!gl || !gl.getExtension("EXT_color_buffer_float")) {
-    canvas.remove();
-    return () => {};
+    return mountGlowCursor2DFallback(container, canvas);
   }
 
-  const compileShader = (type, source) => {
-    const sh = gl.createShader(type);
-    if (!sh) return null;
-    gl.shaderSource(sh, source);
-    gl.compileShader(sh);
-    if (gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return sh;
-    gl.deleteShader(sh);
-    return null;
-  };
-
-  const vs = compileShader(gl, gl.VERTEX_SHADER, GC_VERTEX);
-  if (!vs) return () => {};
+  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, GC_VERTEX);
+  if (!vs) return mountGlowCursor2DFallback(container, canvas);
 
   const buildPass = fragSrc => {
-    const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+    const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, fragSrc);
     const prog = gl.createProgram();
     if (!fs || !prog) return null;
     gl.attachShader(prog, vs);
@@ -353,7 +397,9 @@ function mountGlowCursor(container, opts = {}) {
     up: buildPass(GC_UP),
     display: buildPass(GC_DISPLAY)
   };
-  if (Object.values(passes).some(p => !p)) return () => {};
+  if (Object.values(passes).some(p => !p)) {
+    return mountGlowCursor2DFallback(container, canvas);
+  }
 
   const vao = gl.createVertexArray();
   const vbo = gl.createBuffer();
@@ -896,7 +942,7 @@ function mountGlowCursor(container, opts = {}) {
 }
 
 /* ============================================================
-   2. METALLIC PAINT HERO LOGO (WITH GUARANTEED FALLBACK)
+   2. METALLIC PAINT HERO LOGO (FIXED SMOOTHSTEP & AUTO-KEY)
    ============================================================ */
 const MP_WORKING_SIZE = 512;
 const MP_MAX_SIDE = 2048;
@@ -1044,7 +1090,7 @@ void main() {
   edge = pow(edge, 1.6);
   edge *= smoothstep(0.0, 0.4, u_contour);
 
-  float opacity = img.g * getImgFrame(v_imageUV, 0.0);
+  float opacity = img.g * getImgFrame(v_imageUV, 0.002);
   float depth = img.r;
 
   float diagBLtoTR = rotatedUV.x - rotatedUV.y;
@@ -1060,7 +1106,7 @@ void main() {
 
   float bump = pow(1.8 * dist, 1.2);
   bump = 1.0 - bump;
-  bump *= pow(uv.y, 0.3);
+  bump *= pow(max(uv.y, 0.0001), 0.3);
 
   float thinStrip1 = 0.12 / cycleWidth * (1.0 - 0.4 * bump);
   float thinStrip2 = 0.07 / cycleWidth * (1.0 + 0.4 * bump);
@@ -1075,7 +1121,7 @@ void main() {
   direction -= 1.7 * edge * smoothstep(0.5, 1.0, u_contour);
   direction += 0.2 * pow(u_contour, 4.0) * (1.0 - smoothstep(0.0, 1.0, edge));
 
-  bump *= clamp(pow(uv.y, 0.1), 0.3, 1.0);
+  bump *= clamp(pow(max(uv.y, 0.0001), 0.1), 0.3, 1.0);
   direction *= 0.1 + (1.1 - edge) * bump;
   direction *= 0.4 + 0.6 * (1.0 - smoothstep(0.5, 1.0, edge));
   direction += 0.18 * (smoothstep(0.1, 0.2, uv.y) * (1.0 - smoothstep(0.2, 0.4, uv.y)));
@@ -1156,15 +1202,15 @@ function createFallbackHypercubeCanvas() {
   const ctx = cnv.getContext("2d");
   ctx.clearRect(0, 0, 512, 512);
   ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 18;
+  ctx.lineWidth = 22;
   ctx.lineJoin = "round";
-  ctx.strokeRect(110, 110, 292, 292);
-  ctx.strokeRect(178, 178, 156, 156);
+  ctx.strokeRect(104, 104, 304, 304);
+  ctx.strokeRect(176, 176, 160, 160);
   ctx.beginPath();
-  ctx.moveTo(110, 110); ctx.lineTo(178, 178);
-  ctx.moveTo(402, 110); ctx.lineTo(334, 178);
-  ctx.moveTo(110, 402); ctx.lineTo(178, 334);
-  ctx.moveTo(402, 402); ctx.lineTo(334, 334);
+  ctx.moveTo(104, 104); ctx.lineTo(176, 176);
+  ctx.moveTo(408, 104); ctx.lineTo(336, 176);
+  ctx.moveTo(104, 408); ctx.lineTo(176, 336);
+  ctx.moveTo(408, 408); ctx.lineTo(336, 336);
   ctx.stroke();
   return cnv;
 }
@@ -1193,15 +1239,36 @@ const mpDrawImageSource = async src => {
     const ctx = cnv.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, width, height);
     const data = ctx.getImageData(0, 0, width, height);
+
     let transparentCount = 0;
     for (let i = 3; i < data.data.length; i += 4) {
       if (data.data[i] < 245) transparentCount++;
     }
-    if (transparentCount < (width * height) * 0.02) {
-      // Opaque image: key out dark backdrop so bright hypercube lines remain opaque
+
+    if (transparentCount < width * height * 0.02) {
+      let br = 0, bg = 0, bb = 0, n = 0;
+      const sample = idx => {
+        br += data.data[idx * 4];
+        bg += data.data[idx * 4 + 1];
+        bb += data.data[idx * 4 + 2];
+        n++;
+      };
+      for (let x = 0; x < width; x++) {
+        sample(x);
+        sample((height - 1) * width + x);
+      }
+      for (let y = 0; y < height; y++) {
+        sample(y * width);
+        sample(y * width + width - 1);
+      }
+      br /= n; bg /= n; bb /= n;
       for (let i = 0; i < data.data.length; i += 4) {
-        const lum = Math.max(data.data[i], data.data[i + 1], data.data[i + 2]);
-        data.data[i + 3] = Math.round(clampNum((lum - 36) / 60, 0, 1) * 255);
+        const diff = Math.max(
+          Math.abs(data.data[i] - br),
+          Math.abs(data.data[i + 1] - bg),
+          Math.abs(data.data[i + 2] - bb)
+        );
+        data.data[i + 3] = Math.round(clampNum((diff - 22) / 48, 0, 1) * 255);
       }
       ctx.putImageData(data, 0, 0);
     }
@@ -1390,21 +1457,13 @@ function mountMetallicPaint(container, opts = {}) {
     return () => {};
   }
 
-  const compileSh = (type, src) => {
-    const sh = gl.createShader(type);
-    if (!sh) return null;
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    return sh;
-  };
-
-  const vs = compileSh(gl, gl.VERTEX_SHADER, MP_VERTEX);
-  const fs = compileSh(gl, gl.FRAGMENT_SHADER, MP_FRAGMENT);
+  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, MP_VERTEX);
+  const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, MP_FRAGMENT);
   const program = gl.createProgram();
   if (!vs || !fs || !program) {
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    gl.deleteProgram(program);
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (program) gl.deleteProgram(program);
     canvas.remove();
     return () => {};
   }
@@ -1586,7 +1645,7 @@ function mountMetallicPaint(container, opts = {}) {
   const uploadShape = shape => {
     mpState.pending = false;
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    if (shape) {
+    if (shape && shape.bounds[2] >= shape.bounds[0]) {
       const data = shape.image;
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, data);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -1633,11 +1692,19 @@ function mountMetallicPaint(container, opts = {}) {
     mpState.pending = true;
     mpDrawImageSource(settings.imageSrc)
       .then(cnv => (mpState.alive && cnv ? mpProcessShape(cnv, () => mpState.alive) : null))
-      .then(shape => {
-        if (mpState.alive && shape) uploadShape(shape);
+      .then(async shape => {
+        if (!mpState.alive) return;
+        if (shape && shape.bounds[2] >= shape.bounds[0]) {
+          uploadShape(shape);
+        } else {
+          const fallback = await mpProcessShape(createFallbackHypercubeCanvas(), () => mpState.alive);
+          if (mpState.alive) uploadShape(fallback);
+        }
       })
-      .catch(() => {
-        if (mpState.alive) uploadShape(null);
+      .catch(async () => {
+        if (!mpState.alive) return;
+        const fallback = await mpProcessShape(createFallbackHypercubeCanvas(), () => mpState.alive);
+        if (mpState.alive) uploadShape(fallback);
       });
   }
 
@@ -1761,7 +1828,7 @@ vec3 light(vec2 u, float fp, float bend, float level, out float halo) {
 
 void main() {
   vec2 res = uResolution, p = (gl_FragCoord.xy - 0.5 * res) / min(res.x, res.y);
-  float level = clampNum(uLevel, 0.0, 1.0), appear = smoothstep(0.0, 0.35, uIntro);
+  float level = clamp(uLevel, 0.0, 1.0), appear = smoothstep(0.0, 0.35, uIntro);
   float span = 0.5 * res.x / min(res.x, res.y);
   vec2 u = p * (0.78 / span) + vec2(0.0, -0.15);
   float fp = 0.5 * max(length(dFdx(u)), length(dFdy(u))), halo, fade = sstep(0.82, 0.55, abs(u.x));
@@ -1788,15 +1855,34 @@ function mountStrands(container, opts = {}) {
   canvas.style.display = "block"; canvas.style.width = "100%"; canvas.style.height = "100%";
   canvas.setAttribute("aria-hidden", "true");
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
-  if (!gl) return { setListening: () => {}, destroy: () => {} };
+  if (!gl) {
+    canvas.remove();
+    return { setListening: () => {}, destroy: () => {} };
+  }
   container.appendChild(canvas);
 
-  const compileSh = (type, src) => { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); return sh; };
+  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, ST_VERT);
+  const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, ST_FRAG);
   const prog = gl.createProgram();
-  gl.attachShader(prog, compileSh(gl.VERTEX_SHADER, ST_VERT));
-  gl.attachShader(prog, compileSh(gl.FRAGMENT_SHADER, ST_FRAG));
+  if (!vs || !fs || !prog) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (prog) gl.deleteProgram(prog);
+    canvas.remove();
+    return { setListening: () => {}, destroy: () => {} };
+  }
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
   gl.bindAttribLocation(prog, 0, "position");
   gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    canvas.remove();
+    return { setListening: () => {}, destroy: () => {} };
+  }
+
   const buf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -1872,24 +1958,28 @@ function mountStrands(container, opts = {}) {
 
   return {
     setListening: val => { props.listening = !!val; if (val) st.introStart = performance.now(); wake(); },
-    destroy: () => { st.alive = false; cancelAnimationFrame(raf); ro.disconnect(); gl.deleteProgram(prog); gl.deleteBuffer(buf); gl.getExtension("WEBGL_lose_context")?.loseContext(); canvas.remove(); }
+    destroy: () => { st.alive = false; cancelAnimationFrame(st.raf); ro.disconnect(); gl.deleteProgram(prog); gl.deleteBuffer(buf); gl.getExtension("WEBGL_lose_context")?.loseContext(); canvas.remove(); }
   };
 }
 
 /* ============================================================
    4. THOUGHTLINE CONTROLLER
    ============================================================ */
-function createThoughtLineElement({ label = "Thinking…", doneLabel = "Thought for", steps = [], working = true, showTimer = true }) {
+function createThoughtLineElement({ label = "Thinking…", doneLabel = "Thought for", steps = [], working = true, elapsedSec = 0, showTimer = true }) {
   const root = document.createElement("div");
   root.className = "thought-line";
   if (working) root.setAttribute("data-working", "");
   const hasTrace = steps.length > 0;
-  let open = true;
+  let open = working;
   if (hasTrace && open) root.setAttribute("data-open", "");
 
   const head = document.createElement(hasTrace ? "button" : "div");
   head.className = "thought-line__head";
-  if (hasTrace) { head.type = "button"; head.setAttribute("data-toggle", ""); head.setAttribute("aria-expanded", "true"); }
+  if (hasTrace) {
+    head.type = "button";
+    head.setAttribute("data-toggle", "");
+    head.setAttribute("aria-expanded", String(open));
+  }
 
   const glyph = document.createElement("span");
   glyph.className = "thought-line__glyph";
@@ -1916,14 +2006,14 @@ function createThoughtLineElement({ label = "Thinking…", doneLabel = "Thought 
 
   const timer = document.createElement("span");
   timer.className = "thought-line__timer";
-  timer.textContent = "0.0s";
+  timer.textContent = working ? "0.0s" : `${Number(elapsedSec || 0).toFixed(1)}s`;
+  if (!working) timer.setAttribute("data-done", "");
 
   head.append(glyph, labelWrap);
   if (showTimer) head.appendChild(timer);
 
-  let chevron = null;
   if (hasTrace) {
-    chevron = document.createElement("span");
+    const chevron = document.createElement("span");
     chevron.className = "thought-line__chevron";
     chevron.setAttribute("data-on", "");
     chevron.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
@@ -1936,7 +2026,7 @@ function createThoughtLineElement({ label = "Thinking…", doneLabel = "Thought 
   if (hasTrace) {
     traceEl = document.createElement("div");
     traceEl.className = "thought-line__trace";
-    traceEl.setAttribute("data-open", "");
+    if (open) traceEl.setAttribute("data-open", "");
     const fold = document.createElement("div");
     fold.className = "thought-line__fold";
     const stepsBox = document.createElement("div");
@@ -1962,20 +2052,25 @@ function createThoughtLineElement({ label = "Thinking…", doneLabel = "Thought 
   }
 
   const startedAt = performance.now();
-  const interval = setInterval(() => {
-    const ds = Math.floor((performance.now() - startedAt) / 100);
-    timer.textContent = ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`;
-  }, 100);
+  const interval = working
+    ? setInterval(() => {
+        const ds = Math.floor((performance.now() - startedAt) / 100);
+        timer.textContent = ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`;
+      }, 100)
+    : null;
 
   return {
     element: root,
+    getElapsed() {
+      return Number(((performance.now() - startedAt) / 1000).toFixed(1));
+    },
     settle(finalElapsedSec) {
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
       root.removeAttribute("data-working");
       workText.removeAttribute("data-active");
       doneText.setAttribute("data-active", "");
       timer.setAttribute("data-done", "");
-      if (typeof finalElapsedSec === "number") {
+      if (typeof finalElapsedSec === "number" && !Number.isNaN(finalElapsedSec)) {
         timer.textContent = `${finalElapsedSec.toFixed(1)}s`;
       }
       if (traceEl) {
@@ -2130,14 +2225,24 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
         </div>
       `;
       const track = pbMenu.querySelector("#pbEffortTrack");
-      track.addEventListener("pointerdown", e => {
+      const updateFromEvent = e => {
         const rect = track.getBoundingClientRect();
         const k = clampNum((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        effortIdx = Math.round(k * (PB_EFFORTS.length - 1));
-        pbEffortLabel.textContent = PB_EFFORTS[effortIdx];
-        syncMaxState();
-        onEffortChange?.(PB_EFFORTS[effortIdx]);
-        renderMenu("effort");
+        const nextIdx = Math.round(k * (PB_EFFORTS.length - 1));
+        if (nextIdx !== effortIdx) {
+          effortIdx = nextIdx;
+          pbEffortLabel.textContent = PB_EFFORTS[effortIdx];
+          syncMaxState();
+          onEffortChange?.(PB_EFFORTS[effortIdx]);
+          renderMenu("effort");
+        }
+      };
+      track.addEventListener("pointerdown", e => {
+        track.setPointerCapture?.(e.pointerId);
+        updateFromEvent(e);
+      });
+      track.addEventListener("pointermove", e => {
+        if (e.buttons & 1) updateFromEvent(e);
       });
       return;
     }
@@ -2195,7 +2300,10 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
   };
 
   const triggerSend = () => {
-    if (busy) { onStop?.(); return; }
+    if (busy) {
+      onStop?.();
+      return;
+    }
     const text = pbInput.value.trim();
     if (!text && !hasAttachment) return;
     onSend?.(text, { model: PB_MODELS[modelIdx], effort: PB_EFFORTS[effortIdx] });
@@ -2275,6 +2383,9 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
   sparkRaf = requestAnimationFrame(tickSparks);
 
   return {
+    getCurrentMeta() {
+      return { model: PB_MODELS[modelIdx], effort: PB_EFFORTS[effortIdx] };
+    },
     setBusy(val) { busy = !!val; updateSendState(); },
     setHasAttachment(val) { hasAttachment = !!val; updateSendState(); },
     setDictationState(val) {
@@ -2428,8 +2539,8 @@ function closeDrawer() {
 async function persistSession(session) {
   session.updatedAt = Date.now();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
-  if (appState.user && db) {
-    await setDoc(doc(db, "users", appState.user.uid, "threads", session.id), session);
+  if (appState.user && db && fbMod) {
+    await fbMod.setDoc(fbMod.doc(db, "users", appState.user.uid, "threads", session.id), session);
   }
 }
 
@@ -2437,8 +2548,8 @@ async function removeSession(id, e) {
   e.stopPropagation();
   appState.sessions = appState.sessions.filter(s => s.id !== id);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
-  if (appState.user && db) {
-    await deleteDoc(doc(db, "users", appState.user.uid, "threads", id));
+  if (appState.user && db && fbMod) {
+    await fbMod.deleteDoc(fbMod.doc(db, "users", appState.user.uid, "threads", id));
   }
   if (appState.currentId === id) {
     appState.currentId = appState.sessions[0]?.id || null;
@@ -2482,8 +2593,9 @@ function loadLocal() {
 }
 
 function listenToFirestore(uid) {
-  const q = query(collection(db, "users", uid, "threads"), orderBy("updatedAt", "desc"));
-  unsubCloud = onSnapshot(q, snapshot => {
+  if (!db || !fbMod) return;
+  const q = fbMod.query(fbMod.collection(db, "users", uid, "threads"), fbMod.orderBy("updatedAt", "desc"));
+  unsubCloud = fbMod.onSnapshot(q, snapshot => {
     appState.sessions = snapshot.docs.map(d => d.data());
     if (appState.sessions.length === 0) createNewSession();
     else {
@@ -2494,6 +2606,46 @@ function listenToFirestore(uid) {
       renderMessages();
     }
   });
+}
+
+async function initFirebaseSafely() {
+  if (!hasFirebase) {
+    loadLocal();
+    return;
+  }
+  try {
+    const [appSdk, authSdk, fsSdk] = await Promise.all([
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js")
+    ]);
+    fbMod = { ...authSdk, ...fsSdk };
+    const firebaseApp = appSdk.initializeApp(FIREBASE_CONFIG);
+    auth = authSdk.getAuth(firebaseApp);
+    db = fsSdk.getFirestore(firebaseApp);
+
+    authSdk.onAuthStateChanged(auth, user => {
+      appState.user = user;
+      if (user) {
+        $("userEmailDisplay").textContent = user.email;
+        $("syncStatusDisplay").textContent = "Cloud Synced";
+        $("syncStatusDisplay").classList.remove("offline");
+        $("authActionBtn").textContent = "Logout";
+        $("authModal").classList.remove("open");
+        listenToFirestore(user.uid);
+      } else {
+        if (unsubCloud) unsubCloud();
+        $("userEmailDisplay").textContent = "Guest Mode";
+        $("syncStatusDisplay").textContent = "Local Storage";
+        $("syncStatusDisplay").classList.add("offline");
+        $("authActionBtn").textContent = "Sync";
+        loadLocal();
+      }
+    });
+  } catch (err) {
+    console.warn("Firebase unavailable, using local storage:", err);
+    loadLocal();
+  }
 }
 
 async function checkBackendHealth() {
@@ -2563,6 +2715,18 @@ function renderMessages() {
       group.appendChild(tag);
     }
 
+    if (m.role === "assistant" && m.thought) {
+      const settledThought = createThoughtLineElement({
+        label: "Thinking…",
+        doneLabel: "Thought for",
+        steps: m.thought.steps || [],
+        working: false,
+        elapsedSec: m.thought.elapsedSec || 0,
+        showTimer: true
+      });
+      group.appendChild(settledThought.element);
+    }
+
     const bubble = document.createElement("div");
     bubble.className = "chat-bubble";
     bubble.innerHTML = formatText(m.content);
@@ -2571,11 +2735,26 @@ function renderMessages() {
     if (m.role === "assistant" && idx === sess.messages.length - 1) {
       const footer = document.createElement("div");
       footer.className = "assistant-footer";
-      footer.innerHTML = `
-        <button class="reaction-chip" onclick="this.classList.toggle('selected')">Helpful</button>
-        <button class="reaction-chip" onclick="this.classList.toggle('selected')">Retry</button>
-        ${m.meta ? `<span class="latency-pill">${escapeHtml(m.meta)}</span>` : ""}
-      `;
+
+      const helpfulBtn = document.createElement("button");
+      helpfulBtn.type = "button";
+      helpfulBtn.className = "reaction-chip";
+      helpfulBtn.textContent = "Helpful";
+      helpfulBtn.onclick = () => helpfulBtn.classList.toggle("selected");
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "reaction-chip";
+      retryBtn.textContent = "Retry";
+      retryBtn.onclick = () => retryLastMessage();
+
+      footer.append(helpfulBtn, retryBtn);
+      if (m.meta) {
+        const lat = document.createElement("span");
+        lat.className = "latency-pill";
+        lat.textContent = m.meta;
+        footer.appendChild(lat);
+      }
       group.appendChild(footer);
     }
 
@@ -2585,16 +2764,28 @@ function renderMessages() {
   $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
 }
 
-async function sendMessage(rawText, meta = {}) {
+async function retryLastMessage() {
+  const sess = getActiveSession();
+  if (!sess || appState.isGenerating || sess.messages.length === 0) return;
+  if (sess.messages[sess.messages.length - 1].role === "assistant") {
+    sess.messages.pop();
+  }
+  const lastUser = sess.messages[sess.messages.length - 1];
+  if (!lastUser || lastUser.role !== "user") return;
+  sess.messages.pop();
+  await sendMessage(lastUser.content, promptBarApi?.getCurrentMeta() || {}, lastUser.payloadOverride);
+}
+
+async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   const trimmed = (rawText || "").trim();
   const file = appState.attachedFile;
   const sess = getActiveSession();
-  if ((!trimmed && !file) || appState.isGenerating || !sess) return;
+  if ((!trimmed && !file && !payloadOverride) || appState.isGenerating || !sess) return;
 
   const userPrompt = trimmed || `Analyze this attached file (${file.name}).`;
-  let payloadContent = userPrompt;
+  let payloadContent = payloadOverride || userPrompt;
 
-  if (file) {
+  if (!payloadOverride && file) {
     if (file.kind === "image") {
       payloadContent = `${userPrompt}\n\n[Attached image: ${file.name} (${formatBytes(file.size)})]`;
     } else if (file.kind === "pdf") {
@@ -2608,16 +2799,28 @@ async function sendMessage(rawText, meta = {}) {
 
   appState.isGenerating = true;
   promptBarApi?.setBusy(true);
+  activeAbortController = new AbortController();
 
   if (sess.messages.length === 0) {
-    const titleBase = trimmed || `File: ${file.name}`;
+    const titleBase = trimmed || `File: ${file?.name || "Attachment"}`;
     sess.title = titleBase.slice(0, 28) + (titleBase.length > 28 ? "..." : "");
     renderHistory();
   }
 
-  sess.messages.push({ role: "user", content: userPrompt, fileName: file ? file.name : null });
+  sess.messages.push({
+    role: "user",
+    content: userPrompt,
+    fileName: file ? file.name : null,
+    payloadOverride: payloadContent
+  });
+
+  const attachedImage = file && file.kind === "image" ? { dataUrl: file.dataUrl, name: file.name } : null;
   clearAttachedFile();
   renderMessages();
+
+  const thoughtSteps = appState.thinkingMode
+    ? ["Parsing context & attachments", "Reasoning step-by-step", "Composing response"]
+    : [];
 
   const feed = $("chatFeed");
   const thinkingGroup = document.createElement("div");
@@ -2626,7 +2829,7 @@ async function sendMessage(rawText, meta = {}) {
   const thought = createThoughtLineElement({
     label: appState.thinkingMode ? "Deep thinking…" : "Thinking…",
     doneLabel: "Thought for",
-    steps: appState.thinkingMode ? ["Parsing context & attachments", "Reasoning step-by-step", "Composing response"] : [],
+    steps: thoughtSteps,
     working: true,
     showTimer: true
   });
@@ -2638,7 +2841,7 @@ async function sendMessage(rawText, meta = {}) {
     const base = $("tunnelUrl").value.trim().replace(/\/+$/, "");
     const apiMessages = sess.messages.map((m, i) => ({
       role: m.role,
-      content: i === sess.messages.length - 1 && m.role === "user" ? payloadContent : m.content
+      content: i === sess.messages.length - 1 && m.role === "user" ? payloadContent : (m.payloadOverride || m.content)
     }));
 
     const bodyPayload = {
@@ -2650,32 +2853,52 @@ async function sendMessage(rawText, meta = {}) {
       messages: apiMessages
     };
 
-    if (file && file.kind === "image") {
-      bodyPayload.image_base64 = file.dataUrl;
-      bodyPayload.image_name = file.name;
+    if (attachedImage) {
+      bodyPayload.image_base64 = attachedImage.dataUrl;
+      bodyPayload.image_name = attachedImage.name;
     }
 
     const res = await fetch(`${base}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(bodyPayload)
+      body: JSON.stringify(bodyPayload),
+      signal: activeAbortController.signal
     });
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    thought.settle(Number(data.latency_sec) || undefined);
+    const finalElapsed = Number(data.latency_sec) || thought.getElapsed();
+    thought.settle(finalElapsed);
 
-    sess.messages.push({ role: "assistant", content: data.reply, meta: `${data.latency_sec}s` });
-    await persistSession(sess);
-  } catch (err) {
-    thought.settle();
     sess.messages.push({
       role: "assistant",
-      content: `Connection interrupted (${err.message}). Check your Colab tunnel URL in the sidebar.`
+      content: data.reply,
+      meta: `${finalElapsed.toFixed(1)}s`,
+      thought: {
+        elapsedSec: finalElapsed,
+        steps: thoughtSteps
+      }
     });
+    await persistSession(sess);
+  } catch (err) {
+    const elapsed = thought.getElapsed();
+    thought.settle(elapsed);
+    const isAborted = err.name === "AbortError";
+    sess.messages.push({
+      role: "assistant",
+      content: isAborted
+        ? "Generation stopped."
+        : `Connection interrupted (${err.message}). Check your Colab tunnel URL in the sidebar.`,
+      thought: {
+        elapsedSec: elapsed,
+        steps: thoughtSteps
+      }
+    });
+    await persistSession(sess);
   } finally {
     const tNode = $("typingNode");
     if (tNode) tNode.remove();
+    activeAbortController = null;
     appState.isGenerating = false;
     promptBarApi?.setBusy(false);
     renderMessages();
@@ -2704,7 +2927,7 @@ function bindEvents() {
   };
 
   document.querySelectorAll(".suggestion-pill").forEach(pill => {
-    pill.onclick = () => sendMessage(pill.dataset.prompt);
+    pill.onclick = () => sendMessage(pill.dataset.prompt, promptBarApi?.getCurrentMeta() || {});
   });
 
   $("thinkingToggleBtn").onclick = () => {
@@ -2715,19 +2938,19 @@ function bindEvents() {
   };
 
   $("authActionBtn").onclick = () => {
-    if (appState.user && auth) signOut(auth);
+    if (appState.user && auth && fbMod) fbMod.signOut(auth);
     else $("authModal").classList.add("open");
   };
   $("closeAuthModal").onclick = () => $("authModal").classList.remove("open");
 
   $("loginBtn").onclick = async () => {
-    if (!auth) return ($("authError").textContent = "Add your Firebase config first.");
-    try { await signInWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
+    if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
+    try { await fbMod.signInWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
     catch (err) { $("authError").textContent = err.message; }
   };
   $("signupBtn").onclick = async () => {
-    if (!auth) return ($("authError").textContent = "Add your Firebase config first.");
-    try { await createUserWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
+    if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
+    try { await fbMod.createUserWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
     catch (err) { $("authError").textContent = err.message; }
   };
 }
@@ -2735,18 +2958,16 @@ function bindEvents() {
 function init() {
   const tunnelEl = $("tunnelUrl");
   if (tunnelEl) {
-    localStorage.setItem(URL_KEY, tunnelEl.value.trim());
+    const savedUrl = localStorage.getItem(URL_KEY);
+    if (savedUrl) tunnelEl.value = savedUrl;
+    else localStorage.setItem(URL_KEY, tunnelEl.value.trim());
   }
   closeDrawer();
 
-  // Mount PromptBar first so the bottom composer is always visible
   promptBarApi = mountPromptBar($("promptBarMount"), {
     onSend: (text, meta) => sendMessage(text, meta),
     onStop: () => {
-      appState.isGenerating = false;
-      promptBarApi?.setBusy(false);
-      const tNode = $("typingNode");
-      if (tNode) tNode.remove();
+      activeAbortController?.abort();
     },
     onAttach: () => $("fileInput").click(),
     onDictate: active => toggleDictation(active),
@@ -2812,29 +3033,7 @@ function init() {
 
   bindEvents();
   checkBackendHealth();
-
-  if (auth) {
-    onAuthStateChanged(auth, user => {
-      appState.user = user;
-      if (user) {
-        $("userEmailDisplay").textContent = user.email;
-        $("syncStatusDisplay").textContent = "Cloud Synced";
-        $("syncStatusDisplay").classList.remove("offline");
-        $("authActionBtn").textContent = "Logout";
-        $("authModal").classList.remove("open");
-        listenToFirestore(user.uid);
-      } else {
-        if (unsubCloud) unsubCloud();
-        $("userEmailDisplay").textContent = "Guest Mode";
-        $("syncStatusDisplay").textContent = "Local Storage";
-        $("syncStatusDisplay").classList.add("offline");
-        $("authActionBtn").textContent = "Sync";
-        loadLocal();
-      }
-    });
-  } else {
-    loadLocal();
-  }
+  initFirebaseSafely();
 }
 
 init();
