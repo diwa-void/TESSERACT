@@ -2170,3 +2170,10 @@ header.top-bar,
   color: var(--text-tertiary);
   text-align: center;
 }
+
+/* Keeps the status pill centered in the top bar */
+.topbar-spacer {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}

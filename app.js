@@ -85,7 +85,7 @@ function stripThinkBlock(text) {
   if (/<think>/i.test(out)) out = out.split(/<think>/i)[0];
   else if (/<\/think>/i.test(out)) out = out.split(/<\/think>/i).pop();
   out = out.trim();
-  return out || "I ran out of room while thinking. Please try a shorter question, or turn Think off.";
+  return out || "Sorry, I couldn't produce an answer. Please try again.";
 }
 
 function attachCopyHandlers(container, rawCodeBlocks = []) {
@@ -140,7 +140,6 @@ const appState = {
   sessions: [],
   currentId: null,
   isGenerating: false,
-  thinkingMode: false,
   attachedFile: null,
   voiceActive: false,
   deployedTunnelUrl: ""
@@ -3003,7 +3002,7 @@ async function checkBackendHealth(explicitUrl = "") {
     const res = await fetchWithTimeout(`${base}/health`, 5000);
     if (seq !== healthSeq) return false;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    setBackendStatus(true, appState.thinkingMode ? "Thinking" : "Online");
+    setBackendStatus(true, "Online");
     return true;
   } catch (err) {
     if (seq !== healthSeq) return false;
@@ -3398,9 +3397,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   clearAttachedFile();
   renderMessages();
 
-  const thoughtSteps = appState.thinkingMode
-    ? ["Parsing context & attachments", "Reasoning step-by-step", "Composing response"]
-    : [];
+  const thoughtSteps = [];
 
   const feed = $("chatFeed");
   const streamGroup = document.createElement("div");
@@ -3408,14 +3405,13 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   streamGroup.id = "typingNode";
 
   const thought = createThoughtLineElement({
-    label: appState.thinkingMode ? "Deep thinking…" : "Thinking…",
+    label: "Thinking…",
     doneLabel: "Thought for",
     steps: [],
     working: true,
     showTimer: true
   });
   streamGroup.appendChild(thought.element);
-  if (thoughtSteps.length) thought.queueSteps(thoughtSteps, 1100);
 
   const liveBubble = document.createElement("div");
   liveBubble.className = "chat-bubble";
@@ -3441,7 +3437,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
       app_name: "default",
       model: meta.model?.key || "qwen3-1.7b",
       effort: meta.effort || "High",
-      thinking: appState.thinkingMode,
+      thinking: false,
       stream: true,
       max_new_tokens: 512,
       messages: apiMessages
@@ -3592,15 +3588,6 @@ function bindEvents() {
     pill.onclick = () => sendMessage(pill.dataset.prompt, promptBarApi?.getCurrentMeta() || {});
   });
 
-  if ($("thinkingToggleBtn")) {
-    $("thinkingToggleBtn").onclick = () => {
-      appState.thinkingMode = !appState.thinkingMode;
-      $("thinkingToggleBtn").classList.toggle("active", appState.thinkingMode);
-      $("thinkingToggleBtn").setAttribute("aria-pressed", String(appState.thinkingMode));
-      if ($("statusText")) $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
-    };
-  }
-
   if ($("authActionBtn")) {
     $("authActionBtn").onclick = () => {
       if (appState.user && auth && fbMod) fbMod.signOut(auth);
@@ -3658,12 +3645,7 @@ function init() {
       onStop: () => {
         activeAbortController?.abort();
       },
-      onAttach: () => $("fileInput")?.click(),
-      onEffortChange: level => {
-        appState.thinkingMode = level === "High" || level === "Extra" || level === "Max";
-        $("thinkingToggleBtn")?.classList.toggle("active", appState.thinkingMode);
-        $("thinkingToggleBtn")?.setAttribute("aria-pressed", String(appState.thinkingMode));
-      }
+      onAttach: () => $("fileInput")?.click()
     });
   } catch (err) {
     console.warn("PromptBar skipped:", err);
