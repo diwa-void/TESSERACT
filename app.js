@@ -2354,7 +2354,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   if (!mountEl) return null;
   mountEl.innerHTML = `
     <div class="prompt-bar" id="pbRoot">
-      <div class="prompt-bar__menu" id="pbMenu" style="display:none;"></div>
+      <div class="prompt-bar__menu" id="pbMenu" role="listbox" style="display:none;"></div>
       <div class="prompt-bar__field" id="pbField">
         <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ sources, / commands)" aria-label="Prompt"></textarea>
         <div class="prompt-bar__bar">
@@ -2387,6 +2387,8 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
 
   let menuKind = null;
   let modelIdx = 0;
+  let activeIdx = 0;
+  const lastIndexByKind = { at: 0, slash: 0, model: 0 };
   let busy = false;
   let hasAttachment = false;
   let listening = false;
@@ -2418,6 +2420,18 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     return { kind: m[2] === "@" ? "at" : "slash", query: m[3].toLowerCase(), start: m.index + m[1].length };
   };
 
+  const glideToIndex = idx => {
+    const rows = [...pbMenu.querySelectorAll(".prompt-bar__row")];
+    const indicator = pbMenu.querySelector(".prompt-bar__glide-indicator");
+    if (!rows.length || !indicator) return;
+    activeIdx = clampNum(idx, 0, rows.length - 1);
+    if (menuKind) lastIndexByKind[menuKind] = activeIdx;
+    rows.forEach((r, i) => r.setAttribute("data-active", String(i === activeIdx)));
+    const targetRow = rows[activeIdx];
+    indicator.style.transform = `translateY(${targetRow.offsetTop - 6}px)`;
+    indicator.style.height = `${targetRow.offsetHeight}px`;
+  };
+
   const renderMenu = (kind, queryStr = "") => {
     menuKind = kind;
     pbMenu.style.display = "block";
@@ -2436,32 +2450,46 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
       return;
     }
 
-    pbMenu.innerHTML = items.map((row, idx) => `
-      <button type="button" class="prompt-bar__row" data-idx="${idx}">
-        ${kind === "at" ? `<span class="prompt-bar__row-icon">📎</span>` : ""}
-        <span class="prompt-bar__row-name">${escapeHtml(row.name)}</span>
-        ${row.description ? `<span class="prompt-bar__row-desc">${escapeHtml(row.description)}</span>` : ""}
-        ${kind === "model" ? `<span class="prompt-bar__row-tag">${escapeHtml(row.tag)}</span><span class="prompt-bar__row-check" ${idx === modelIdx ? "data-on" : ""}>✓</span>` : ""}
-      </button>
-    `).join("");
+    const startIdx = kind === "model" ? modelIdx : Math.min(lastIndexByKind[kind] ?? 0, items.length - 1);
+
+    pbMenu.innerHTML = `
+      <div class="prompt-bar__glide-indicator" aria-hidden="true"></div>
+      ${items.map((row, idx) => `
+        <button type="button" class="prompt-bar__row" role="option" data-idx="${idx}" data-active="${idx === startIdx}">
+          <span class="prompt-bar__row-name">${escapeHtml(row.name)}</span>
+          ${kind === "model"
+            ? `<span class="prompt-bar__row-tag">${escapeHtml(row.tag)}</span><span class="prompt-bar__row-check" ${idx === modelIdx ? "data-on" : ""}>✓</span>`
+            : row.description
+              ? `<span class="prompt-bar__row-tag">${escapeHtml(row.description)}</span>`
+              : ""}
+        </button>
+      `).join("")}
+    `;
+
+    glideToIndex(startIdx);
 
     pbMenu.querySelectorAll(".prompt-bar__row").forEach((btn, idx) => {
+      btn.addEventListener("pointerenter", () => glideToIndex(idx));
       btn.addEventListener("click", () => {
         const chosen = items[idx];
         const tok = parseToken(pbInput.value);
         const head = tok ? pbInput.value.slice(0, tok.start) : pbInput.value;
         if (kind === "model") {
           modelIdx = idx;
+          lastIndexByKind.model = idx;
           pbModelLabel.textContent = chosen.name;
           closeMenu();
         } else if (chosen.attach) {
+          lastIndexByKind[kind] = idx;
           pbInput.value = head;
           closeMenu();
           onAttach?.();
         } else if (kind === "at") {
+          lastIndexByKind[kind] = idx;
           pbInput.value = `${head}${chosen.prefix || `@${chosen.name} `}`;
           closeMenu();
         } else {
+          lastIndexByKind[kind] = idx;
           pbInput.value = `${head}${chosen.name} `;
           closeMenu();
         }
@@ -2502,7 +2530,30 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   });
 
   pbInput.addEventListener("keydown", e => {
-    if (e.key === "Escape" && menuKind) { e.preventDefault(); dismissed = true; closeMenu(); return; }
+    if (menuKind) {
+      const rows = pbMenu.querySelectorAll(".prompt-bar__row");
+      if (e.key === "ArrowDown" && rows.length) {
+        e.preventDefault();
+        glideToIndex((activeIdx + 1) % rows.length);
+        return;
+      }
+      if (e.key === "ArrowUp" && rows.length) {
+        e.preventDefault();
+        glideToIndex((activeIdx - 1 + rows.length) % rows.length);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && rows[activeIdx]) {
+        e.preventDefault();
+        rows[activeIdx].click();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismissed = true;
+        closeMenu();
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); triggerSend(); }
   });
 
