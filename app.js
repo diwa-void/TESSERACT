@@ -135,7 +135,9 @@ const appState = {
 };
 
 let promptBarApi = null;
-let strandsApi = null;
+let voicePillApi = null;
+let voiceTranscript = "";
+let voiceDiscard = false;
 let recognitionInstance = null;
 let activeAbortController = null;
 
@@ -1813,367 +1815,526 @@ function mountMetallicPaint(container, opts = {}) {
 }
 
 /* ============================================================
-   3. STRANDS VOICE VISUALIZER (WEBGL2)
+   3. VOICE PILL (vanilla port, simulated reactive level)
+   Tap = toggle recording, hold = push-to-talk, slide left = cancel.
    ============================================================ */
-const ST_VERT = `#version 300 es
-in vec2 position;
-void main() { gl_Position = vec4(position, 0.0, 1.0); }`;
+const VP_MIC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>`;
+const VP_STOP = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>`;
+const VP_BARS = 12;
 
-const ST_FRAG = `#version 300 es
-precision highp float;
-uniform vec2 uResolution, uLean;
-uniform vec3 uMotion, uColors[8];
-uniform int uCount;
-uniform float uLevel, uAmplitude, uWaviness, uThickness, uGlow, uTaper, uSpread, uHueShift, uIntensity, uSaturation, uScale, uIntro, uOpacity;
-out vec4 fragColor;
-
-const float PI = 3.14159265;
-vec3 hueRotate(vec3 c, float a) {
-  const mat3 toYiq = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
-  const mat3 toRgb = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
-  vec3 yiq = toYiq * c; float ca = cos(a), sa = sin(a);
-  yiq.yz = mat2(ca, sa, -sa, ca) * yiq.yz;
-  return max(toRgb * yiq, 0.0);
-}
-vec3 grade(vec3 c) {
-  float g = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return hueRotate(clamp(mix(vec3(g), c, 1.5 * uSaturation), 0.0, 1.0), uHueShift * 6.2831853);
-}
-float sstep(float a, float b, float x) {
-  float t = clamp((x - a) / (b - a), 0.0, 1.0);
-  return t * t * (3.0 - 2.0 * t);
-}
-float erfa(float x) {
-  float a = abs(x), t = 1.0 / (1.0 + 0.3275911 * a);
-  float y = 1.0 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a);
-  return x < 0.0 ? -y : y;
-}
-vec3 grad4(vec3 c0, vec3 c1, vec3 c2, vec3 c3, float p1, float p2, float f) {
-  return mix(mix(mix(c0, c1, sstep(0.0, p1, f)), c2, sstep(p1, p2, f)), c3, sstep(p2, 1.0, f));
-}
-vec2 sheetW(float tt, float H, float sig, float sigB, float ridges) {
-  float ew = 0.04 * uThickness, res0 = 0.0, res1 = 0.0;
-  for (int pass = 0; pass < 2; pass++) {
-    float sg = pass == 0 ? sig : sigB;
-    float fill = 0.5 * (erfa(tt / sg) - erfa((tt - H) / sg)) / H;
-    float se = sqrt(sg * sg + 0.25 * ew * ew * H * H);
-    float de = (tt - H + 0.5 * ew * H) / se, eg = exp(-de * de) / (se * 1.7724539);
-    float rgw = sqrt(sg * sg + 0.0025 * H * H);
-    float d1 = (tt - 0.45 * H) / rgw, d2 = (tt - 0.241 * H) / rgw;
-    float rid = 0.04 * (exp(-d1 * d1) * step(1.5, ridges) + 0.7 * exp(-d2 * d2) * step(2.5, ridges)) / (rgw * 1.7724539);
-    float v = 0.6 * fill + (1.6 * ew * 0.886 * eg + rid);
-    if (pass == 0) res0 = v; else res1 = v;
-  }
-  return vec2(res0, res1);
-}
-float axis(float x) {
-  float a = uAmplitude;
-  return -0.2318 + uLean.y * 0.06 + (-0.2394 + uLean.x * 0.1) * x + 0.2815 * a * x * x + 0.3368 * a * x * x * x;
-}
-float softp(float z) { return 0.03 * log(1.0 + exp(clamp(z / 0.03, -60.0, 60.0))); }
-
-vec3 light(vec2 u, float fp, float bend, float level, out float halo) {
-  float amp = level < 0.65 ? mix(0.25, 1.0, sstep(0.0, 0.65, level)) : mix(1.0, 1.12, (level - 0.65) / 0.35);
-  float grow = clamp((amp - 0.25) / 0.75, 0.0, 1.25);
-  float x = u.x / uScale, uy = u.y, ya = axis(x), taper = max(uTaper, 0.05);
-  float bx = 0.0437 + uMotion.z + uLean.x * 0.08;
-  float bump = exp(-pow((x - bx) / (0.6879 * taper), 2.0));
-  float hW = 0.02 + softp(-0.12 + 0.5324 * uAmplitude * grow * uMotion.y * bump - 0.02);
-  float k = 1.0 * uWaviness, cphi = cos(0.5 * PI + k * (x + 0.0664) + uMotion.x);
-  float envC = (0.0886 + 0.3 * exp(-pow((x - 0.0634) / 0.6873, 2.0))) * uSpread * grow;
-  float hC = -envC * tanh(cphi / 0.6);
-  float th = 0.051 * uThickness * exp(-pow(cphi / 0.5, 2.0));
-  float sig = sqrt(pow(0.005 + 0.05 * bend, 2.0) + fp * fp + th * th);
-  float sigB = sqrt(0.0064 * max(uGlow, 0.05) * max(uGlow, 0.05) + fp * fp + th * th);
-  float mend = exp(-pow(abs((x + 0.0421) / (0.4235 * taper)), 2.2689));
-  vec3 red = uColors[0], orange = uColors[1], amber = uColors[2], warmWhite = uColors[3], cyan = uColors[4], blue = uColors[5], deep = uColors[6];
-  vec3 orangeEdge = orange * vec3(1.0, 0.85, 0.77), coolCore = mix(warmWhite, vec3(1.0, 1.0, 0.7), 0.6);
-  vec3 mint = clamp(mix(cyan, warmWhite, 0.35) * vec3(0.92, 1.05, 0.95), 0.0, 1.0);
-  float ridges = float(uCount), glow = max(uGlow, 0.0);
-  vec3 L = vec3(0.0), Lb = vec3(0.0);
-  {
-    float H = max(abs(hW), 1e-4), tt = uy - ya; vec2 w = sheetW(tt, H, sig, sigB, ridges);
-    vec3 c = grad4(warmWhite, amber, orange, orangeEdge, 0.2351, 0.5643, clamp(tt / H, 0.0, 1.0));
-    vec3 mean = (grad4(warmWhite, amber, orange, orangeEdge, 0.2351, 0.5643, 0.1) + grad4(warmWhite, amber, orange, orangeEdge, 0.2351, 0.5643, 0.35) + grad4(warmWhite, amber, orange, orangeEdge, 0.2351, 0.5643, 0.6) + grad4(warmWhite, amber, orange, orangeEdge, 0.2351, 0.5643, 0.9)) * 0.25;
-    L += mix(c, mean, sstep(0.3, 1.2, sig / H)) * (w.x * 0.2101 * mend);
-    Lb += mix(c, mean, sstep(0.3, 1.2, sigB / H)) * (w.y * 0.2101 * mend);
-  }
-  {
-    float H = max(abs(hC), 1e-4), tt = (uy - ya) * (hC >= 0.0 ? 1.0 : -1.0); vec2 w = sheetW(tt, H, sig, sigB, 1.0);
-    vec3 c = grad4(coolCore, cyan, blue, deep, 0.15, 0.7931, clamp(tt / H, 0.0, 1.0));
-    vec3 mean = (grad4(coolCore, cyan, blue, deep, 0.15, 0.7931, 0.1) + grad4(coolCore, cyan, blue, deep, 0.15, 0.7931, 0.35) + grad4(coolCore, cyan, blue, deep, 0.15, 0.7931, 0.6) + grad4(coolCore, cyan, blue, deep, 0.15, 0.7931, 0.9)) * 0.25;
-    L += mix(c, mean, sstep(0.3, 1.2, sig / H)) * (w.x * 0.28 * mend);
-    Lb += mix(c, mean, sstep(0.3, 1.2, sigB / H)) * (w.y * 0.28 * mend);
-  }
-  vec3 G = vec3(0.0);
-  float wh = sqrt(0.0256 + envC * envC * cphi * cphi), dg = (uy - ya) / wh;
-  G += vec3(1.0, 0.97, 0.92) * (exp(-dg * dg) * 0.0315 / wh * mend * glow);
-  float nx = -0.0664 - uMotion.x / k + 0.2168;
-  float bxx = (x - nx) / 0.1849, byy = (uy - axis(nx) - 0.0333) / (0.0544 * mix(0.7, 1.0, min(amp, 1.0)));
-  G += mint * (exp(-bxx * bxx - byy * byy) * 1.4 * glow * sstep(0.0, 0.6, amp));
-  float hb = (uy - ya - 0.3 * hW) / (0.07 + 0.45 * hW + 0.3 * envC);
-  halo = exp(-hb * hb) * mend * smoothstep(0.0, 0.3, uIntro);
-  return (L + 0.16 * glow * Lb + 1.16 * G) * 2.4 * uIntensity * smoothstep(0.0, 0.3, uIntro) * sstep(uIntro * 1.6, uIntro * 1.6 - 0.5, abs(x));
-}
-
-void main() {
-  vec2 res = uResolution, p = (gl_FragCoord.xy - 0.5 * res) / min(res.x, res.y);
-  float level = clamp(uLevel, 0.0, 1.0), appear = smoothstep(0.0, 0.35, uIntro);
-  float span = 0.5 * res.x / min(res.x, res.y);
-  vec2 u = p * (0.78 / span) + vec2(0.0, -0.15);
-  float fp = 0.5 * max(length(dFdx(u)), length(dFdy(u))), halo, fade = sstep(0.82, 0.55, abs(u.x));
-  vec3 col = grade(1.0 - exp(-light(u, fp, 0.0, level, halo) * fade)) * appear;
-  fragColor = vec4(col, max(max(col.r, col.g), col.b)) * uOpacity;
-}`;
-
-const ST_DEFAULT_COLORS = ["#d95b56", "#ba5046", "#ffa24c", "#ffe0b3", "#93f1ff", "#3569fa", "#193d9b"];
-const speechEnergy = t => {
+function vpSimulatedEnergy(t) {
   const phrase = clampNum((0.6 * Math.sin(t * 2.7) + 0.5 * Math.sin(t * 1.53 + 1.2) + 0.8) / 0.5, 0, 1);
   const s = phrase * phrase * (3 - 2 * phrase);
-  return s * (0.35 + 0.65 * Math.max(0, Math.sin(t * 17 + 1.6 * Math.sin(t * 5.3)))) * (0.85 + 0.4 * Math.sin(t * 3.7 + 0.7));
-};
-
-function mountStrands(container, opts = {}) {
-  if (!container) return { setListening: () => {}, destroy: () => {} };
-  const props = {
-    colors: ST_DEFAULT_COLORS, count: 3, speed: 1, amplitude: 1, waviness: 1, thickness: 1,
-    glow: 1, taper: 1, spread: 1, hueShift: 0, intensity: 1, saturation: 1, opacity: 1,
-    scale: 1, energy: 0.65, listening: false, intro: true, maxDevicePixelRatio: 2, ...opts
-  };
-
-  const canvas = document.createElement("canvas");
-  canvas.style.display = "block"; canvas.style.width = "100%"; canvas.style.height = "100%";
-  canvas.setAttribute("aria-hidden", "true");
-  const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
-  if (!gl) {
-    canvas.remove();
-    return { setListening: () => {}, destroy: () => {} };
-  }
-  container.appendChild(canvas);
-
-  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, ST_VERT);
-  const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, ST_FRAG);
-  const prog = gl.createProgram();
-  if (!vs || !fs || !prog) {
-    if (vs) gl.deleteShader(vs);
-    if (fs) gl.deleteShader(fs);
-    if (prog) gl.deleteProgram(prog);
-    canvas.remove();
-    return { setListening: () => {}, destroy: () => {} };
-  }
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.bindAttribLocation(prog, 0, "position");
-  gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    gl.deleteProgram(prog);
-    canvas.remove();
-    return { setListening: () => {}, destroy: () => {} };
-  }
-
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  gl.useProgram(prog); gl.disable(gl.BLEND); gl.clearColor(0, 0, 0, 0);
-
-  const loc = Object.fromEntries(
-    ["uResolution", "uMotion", "uLevel", "uColors", "uCount", "uAmplitude", "uWaviness", "uThickness", "uGlow", "uTaper", "uSpread", "uHueShift", "uIntensity", "uSaturation", "uScale", "uIntro", "uOpacity", "uLean"]
-      .map(k => [k, gl.getUniformLocation(prog, k)])
+  return clampNum(
+    s * (0.35 + 0.65 * Math.max(0, Math.sin(t * 17 + 1.6 * Math.sin(t * 5.3)))) * (0.85 + 0.4 * Math.sin(t * 3.7 + 0.7)),
+    0,
+    1
   );
+}
 
-  const hexToRgb = hex => {
-    let h = String(hex || "").replace("#", "");
-    if (h.length === 3) h = h.replace(/./g, c => c + c);
-    const n = parseInt(h.slice(0, 6), 16);
-    return Number.isNaN(n) ? [1, 1, 1] : [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+function mountVoicePill(container, opts = {}) {
+  if (!container) return null;
+  const o = {
+    accentColor: "#f5f5f5",
+    iconColor: "#a1a1aa",
+    background: "#27272a",
+    size: 28,
+    shape: "pill",
+    reach: 8,
+    showTime: true,
+    waveform: true,
+    slideToCancel: true,
+    cancelDistance: 64,
+    attack: 40,
+    release: 240,
+    sensitivity: 1,
+    floor: 0.1,
+    openDuration: 200,
+    pressScale: 0.95,
+    mode: "auto",
+    holdAfter: 300,
+    reactive: "simulated",
+    onStart: null,
+    onStop: null,
+    ...opts
   };
 
-  const rgb = props.colors.slice(0, 8).map(hexToRgb);
-  const flat = new Float32Array(24);
-  for (let i = 0; i < 7; i++) {
-    const t = rgb.length > 1 ? (i / 6) * (rgb.length - 1) : 0;
-    const a = Math.floor(t);
-    const b = Math.min(a + 1, rgb.length - 1);
-    const f = t - a;
-    flat.set(rgb[a].map((c, k) => c + (rgb[b][k] - c) * f), i * 3);
-  }
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "voice-pill";
+  btn.dataset.shape = o.shape;
+  btn.setAttribute("aria-label", "Start voice input");
+  btn.setAttribute("aria-pressed", "false");
+  btn.style.setProperty("--vp-bg", o.background);
+  btn.style.setProperty("--vp-accent", o.accentColor);
+  btn.style.setProperty("--vp-icon", o.iconColor);
+  btn.style.setProperty("--vp-size", `${o.size}px`);
+  btn.style.setProperty("--vp-open", `${o.openDuration}ms`);
+  btn.style.setProperty("--vp-reach", `${o.reach}px`);
+  btn.style.setProperty("--vp-press", String(o.pressScale));
 
-  const st = { clock: 0, pace: 0, activity: 0, introStart: -1, intro: props.intro ? 0 : 1, raf: 0, last: 0, width: 0, height: 0, speechT: 0, alive: true };
-  const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, props.maxDevicePixelRatio);
-    const w = Math.max(1, Math.round(container.clientWidth * dpr));
-    const h = Math.max(1, Math.round(container.clientHeight * dpr));
-    if (w !== st.width || h !== st.height) { st.width = w; st.height = h; canvas.width = w; canvas.height = h; }
+  btn.innerHTML = `
+    <span class="voice-pill__icon" aria-hidden="true">
+      <span class="voice-pill__mic">${VP_MIC}</span>
+      <span class="voice-pill__stop">${VP_STOP}</span>
+    </span>
+    <span class="voice-pill__body" aria-hidden="true">
+      ${o.waveform ? `<span class="voice-pill__wave">${'<i></i>'.repeat(VP_BARS)}</span>` : ""}
+      ${o.showTime ? `<span class="voice-pill__time">0:00</span>` : ""}
+      <span class="voice-pill__hint"></span>
+    </span>
+    <span class="voice-pill__sr" role="status"></span>
+  `;
+  container.appendChild(btn);
+
+  const bars = [...btn.querySelectorAll(".voice-pill__wave i")];
+  const timeEl = btn.querySelector(".voice-pill__time");
+  const hintEl = btn.querySelector(".voice-pill__hint");
+  const srEl = btn.querySelector(".voice-pill__sr");
+
+  let active = false;
+  let mode = null; // "hold" | "toggle"
+  let startedAt = 0;
+  let raf = 0;
+  let last = 0;
+  let simT = 0;
+  let level = 0;
+  let pointerId = null;
+  let downX = 0;
+  let cancelArmed = false;
+
+  const fmtTime = ms => {
+    const s = Math.floor(ms / 1000);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   };
 
-  const draw = () => {
-    gl.viewport(0, 0, st.width, st.height);
-    gl.uniform2f(loc.uResolution, st.width, st.height);
-    const c = st.clock, sway = 0.75 + 0.45 * st.pace;
-    gl.uniform3f(loc.uMotion, (0.26 * Math.sin(0.53 * c) + 0.1 * Math.sin(1.19 * c + 1.3)) * sway, 1 + (0.06 * Math.sin(0.71 * c) + 0.035 * Math.sin(1.37 * c + 0.4)) * sway, 0.06 * Math.sin(0.41 * c + 2) * sway);
-    gl.uniform1f(loc.uLevel, clampNum(st.activity, 0, 1));
-    gl.uniform3fv(loc.uColors, flat);
-    gl.uniform1i(loc.uCount, clampNum(Math.round(props.count), 1, 3));
-    gl.uniform1f(loc.uAmplitude, props.amplitude); gl.uniform1f(loc.uWaviness, props.waviness); gl.uniform1f(loc.uThickness, props.thickness);
-    gl.uniform1f(loc.uGlow, props.glow); gl.uniform1f(loc.uTaper, Math.max(0.05, props.taper)); gl.uniform1f(loc.uSpread, props.spread);
-    gl.uniform1f(loc.uHueShift, props.hueShift); gl.uniform1f(loc.uIntensity, props.intensity); gl.uniform1f(loc.uSaturation, props.saturation);
-    gl.uniform1f(loc.uScale, Math.max(0.05, props.scale)); gl.uniform1f(loc.uIntro, st.intro); gl.uniform1f(loc.uOpacity, props.opacity);
-    gl.uniform2f(loc.uLean, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const updateHint = () => {
+    if (!hintEl) return;
+    if (mode === "toggle") hintEl.textContent = "Tap to stop";
+    else if (cancelArmed) hintEl.textContent = "Release to cancel";
+    else hintEl.textContent = o.slideToCancel ? "‹ Slide to cancel" : "Release to send";
+  };
+
+  const setMode = m => {
+    mode = m;
+    if (m) btn.dataset.mode = m;
+    else btn.removeAttribute("data-mode");
+    updateHint();
+  };
+
+  const paintBars = () => {
+    bars.forEach((b, i) => {
+      const wob = 0.5 + 0.5 * Math.sin(simT * 7 + i * 0.85);
+      const h = 0.16 + 0.84 * clampNum(level * (0.4 + 0.6 * wob), 0, 1);
+      b.style.transform = `scaleY(${h.toFixed(3)})`;
+    });
   };
 
   const frame = now => {
-    st.raf = 0;
-    if (!st.alive) return;
-    const dt = st.last ? clampNum((now - st.last) / 1000, 0, 0.05) : 0;
-    st.last = now;
-    if (st.introStart < 0) st.introStart = now;
-    st.intro = props.intro ? 1 - Math.pow(1 - clampNum((now - st.introStart) / 1400, 0, 1), 3) : 1;
-    if (props.listening) st.speechT += dt;
-    const voice = props.listening ? speechEnergy(st.speechT) : 0;
-    const target = Math.min(1.2, Math.max(clampNum(props.energy, 0, 1), voice));
-    st.activity += (target - st.activity) * (1 - Math.exp(-dt / (target > st.activity ? 0.12 : 0.4)));
-    st.pace += (Math.min(1, st.activity) - st.pace) * (1 - Math.exp(-dt / 0.8));
-    st.clock += dt * props.speed * (0.6 + 1.6 * st.pace);
-    draw();
-    st.raf = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
+    const dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
+    last = now;
+    simT += dt;
+    const raw = vpSimulatedEnergy(simT);
+    const target = clampNum(((raw - o.floor) / Math.max(0.01, 1 - o.floor)) * o.sensitivity, 0, 1);
+    const tau = Math.max(1, target > level ? o.attack : o.release) / 1000;
+    level += (target - level) * (1 - Math.exp(-dt / tau));
+    btn.style.setProperty("--vp-level", level.toFixed(3));
+    paintBars();
+    if (timeEl) timeEl.textContent = fmtTime(performance.now() - startedAt);
   };
 
-  const wake = () => { if (!st.raf && st.alive) { st.last = 0; st.raf = requestAnimationFrame(frame); } };
-  const ro = new ResizeObserver(() => { resize(); draw(); }); ro.observe(container);
-  resize(); wake();
+  const start = source => {
+    if (active) return false;
+    if (o.onStart?.({ source }) === false) return false;
+    active = true;
+    startedAt = performance.now();
+    last = 0;
+    simT = 0;
+    level = 0;
+    cancelArmed = false;
+    setMode(null);
+    btn.setAttribute("data-open", "");
+    btn.setAttribute("aria-pressed", "true");
+    btn.setAttribute("aria-label", "Stop voice input");
+    if (srEl) srEl.textContent = "Recording";
+    if (timeEl) timeEl.textContent = "0:00";
+    raf = requestAnimationFrame(frame);
+    return true;
+  };
+
+  const finish = (reason, silent = false) => {
+    if (!active) return;
+    active = false;
+    cancelAnimationFrame(raf);
+    const duration = (performance.now() - startedAt) / 1000;
+    btn.removeAttribute("data-open");
+    btn.removeAttribute("data-cancel");
+    btn.removeAttribute("data-pressed");
+    btn.setAttribute("aria-pressed", "false");
+    btn.setAttribute("aria-label", "Start voice input");
+    btn.style.setProperty("--vp-dx", "0");
+    btn.style.setProperty("--vp-level", "0");
+    level = 0;
+    paintBars();
+    setMode(null);
+    cancelArmed = false;
+    if (srEl) srEl.textContent = reason === "cancel" ? "Recording cancelled" : "Recording stopped";
+    if (!silent) o.onStop?.({ reason, duration });
+  };
+
+  const releasePointer = () => {
+    if (pointerId === null) return;
+    try { if (btn.hasPointerCapture(pointerId)) btn.releasePointerCapture(pointerId); } catch {}
+    pointerId = null;
+  };
+
+  btn.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+    e.preventDefault();
+    btn.setAttribute("data-pressed", "");
+    btn.style.setProperty("--vp-s", String(o.pressScale));
+    if (active) {
+      // already recording in toggle mode: a tap stops it
+      finish("tap");
+      return;
+    }
+    pointerId = e.pointerId;
+    try { btn.setPointerCapture(pointerId); } catch {}
+    downX = e.clientX;
+    if (!start("pointer")) {
+      releasePointer();
+      return;
+    }
+    setMode(o.mode === "toggle" ? "toggle" : "hold");
+  });
+
+  btn.addEventListener("pointermove", e => {
+    if (e.pointerId !== pointerId || !active || mode !== "hold" || !o.slideToCancel) return;
+    const dx = Math.min(0, e.clientX - downX);
+    btn.style.setProperty("--vp-dx", String(Math.max(dx, -o.cancelDistance) * 0.6));
+    const armed = dx <= -o.cancelDistance;
+    if (armed !== cancelArmed) {
+      cancelArmed = armed;
+      btn.toggleAttribute("data-cancel", armed);
+      updateHint();
+    }
+  });
+
+  const onPointerEnd = (e, cancelled) => {
+    btn.removeAttribute("data-pressed");
+    btn.style.setProperty("--vp-s", "1");
+    if (e.pointerId !== pointerId) return;
+    releasePointer();
+    btn.style.setProperty("--vp-dx", "0");
+    if (!active) return;
+    if (cancelled || cancelArmed) {
+      finish("cancel");
+      return;
+    }
+    const heldMs = performance.now() - startedAt;
+    const toToggle = o.mode === "toggle" || (o.mode === "auto" && heldMs < o.holdAfter);
+    if (toToggle) setMode("toggle");
+    else finish("release");
+  };
+  btn.addEventListener("pointerup", e => onPointerEnd(e, false));
+  btn.addEventListener("pointercancel", e => onPointerEnd(e, true));
+
+  btn.addEventListener("keydown", e => {
+    if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+      e.preventDefault();
+      if (active) finish("keyboard");
+      else if (start("keyboard")) setMode("toggle");
+    }
+  });
+  btn.addEventListener("keyup", e => { if (e.key === " ") e.preventDefault(); });
+  btn.addEventListener("click", e => e.preventDefault());
+  btn.addEventListener("contextmenu", e => e.preventDefault());
+
+  const onDocKey = e => {
+    if (e.key === "Escape" && active) finish("cancel");
+  };
+  document.addEventListener("keydown", onDocKey);
 
   return {
-    setListening: val => { props.listening = !!val; if (val) st.introStart = performance.now(); wake(); },
-    destroy: () => { st.alive = false; cancelAnimationFrame(st.raf); ro.disconnect(); gl.deleteProgram(prog); gl.deleteBuffer(buf); gl.getExtension("WEBGL_lose_context")?.loseContext(); canvas.remove(); }
+    element: btn,
+    isActive: () => active,
+    start(source = "api") {
+      if (start(source)) setMode("toggle");
+    },
+    stop(reason = "api", { silent = false } = {}) {
+      finish(reason, silent);
+    },
+    destroy() {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("keydown", onDocKey);
+      btn.remove();
+    }
   };
 }
 
 /* ============================================================
-   4. THOUGHTLINE CONTROLLER
+   4. THOUGHTLINE CONTROLLER (vanilla port of ThoughtLine)
    ============================================================ */
-function createThoughtLineElement({ label = "Thinking…", doneLabel = "Thought for", steps = [], working = true, elapsedSec = 0, showTimer = true }) {
+const TL_EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
+const TL_EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
+const TL_GLYPH_DONE = 0.55;
+const TL_CHECK = `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7.5"/></svg>`;
+const tlFmt = ds => (ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`);
+const tlSpoken = ds =>
+  ds < 600
+    ? `${(ds / 10).toFixed(1)} seconds`
+    : `${Math.floor(ds / 600)} minutes ${((ds % 600) / 10).toFixed(1)} seconds`;
+
+function createThoughtLineElement({
+  label = "Thinking…",
+  doneLabel = "",
+  steps = [],
+  working = true,
+  elapsedSec = 0,
+  showTimer = true,
+  collapsible = true,
+  collapseOnSettle = true,
+  shimmer = true,
+  breathPeriod = 1.6,
+  breathDepth = 0.45,
+  settleDuration = 350,
+  settleBlur = 2,
+  shimmerDuration = 1.8
+} = {}) {
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const doneText = doneLabel || (showTimer ? "Thought for" : "Done thinking");
+  const depth = reduce ? Math.min(breathDepth, 0.2) : breathDepth;
+  const period = reduce ? breathPeriod * 1.5 : breathPeriod;
+  const trough = 1 - depth;
+  const sheen = shimmer && !reduce;
+
+  let isWorking = !!working;
+  let open = isWorking;
+  let hasTrace = false;
+  let ds = Math.round(Number(elapsedSec || 0) * 10);
+  let interval = 0;
+  let anims = [];
+  let pending = [];
+  const stepTimers = [];
+  const startedAt = performance.now();
+
   const root = document.createElement("div");
   root.className = "thought-line";
-  if (working) root.setAttribute("data-working", "");
-  const hasTrace = steps.length > 0;
-  let open = working;
-  if (hasTrace && open) root.setAttribute("data-open", "");
+  root.style.setProperty("--tl-settle", `${settleDuration}ms`);
+  root.style.setProperty("--tl-blur", `${settleBlur}px`);
+  root.style.setProperty("--tl-shimmer", `${shimmerDuration}s`);
+  if (isWorking) root.setAttribute("data-working", "");
 
-  const head = document.createElement(hasTrace ? "button" : "div");
+  const head = document.createElement(collapsible ? "button" : "div");
   head.className = "thought-line__head";
-  if (hasTrace) {
+  if (collapsible) {
     head.type = "button";
-    head.setAttribute("data-toggle", "");
-    head.setAttribute("aria-expanded", String(open));
+    head.tabIndex = -1;
   }
 
   const glyph = document.createElement("span");
   glyph.className = "thought-line__glyph";
-  glyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l1.8 4.6L18.4 9.4l-4.6 1.8L12 15.8l-1.8-4.6L5.6 9.4l4.6-1.8z"/></svg>`;
+  glyph.setAttribute("aria-hidden", "true");
+  glyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.6L18.4 9.4l-4.6 1.8L12 15.8l-1.8-4.6L5.6 9.4l4.6-1.8z"/></svg>`;
 
-  const labelWrap = document.createElement("span");
-  labelWrap.className = "thought-line__label";
+  const stack = document.createElement("span");
+  stack.className = "thought-line__label";
+  stack.setAttribute("aria-hidden", "true");
 
   const workText = document.createElement("span");
   workText.className = "thought-line__text";
-  if (working) workText.setAttribute("data-active", "");
+  if (isWorking) workText.setAttribute("data-active", "");
   const breath = document.createElement("span");
   breath.className = "thought-line__breath";
-  breath.setAttribute("data-shimmer", "");
+  if (sheen) breath.setAttribute("data-shimmer", "");
   breath.textContent = label;
   workText.appendChild(breath);
 
-  const doneText = document.createElement("span");
-  doneText.className = "thought-line__text thought-line__text--done";
-  if (!working) doneText.setAttribute("data-active", "");
-  doneText.textContent = doneLabel;
+  const doneEl = document.createElement("span");
+  doneEl.className = "thought-line__text thought-line__text--done";
+  if (!isWorking) doneEl.setAttribute("data-active", "");
+  doneEl.textContent = doneText;
+  stack.append(workText, doneEl);
 
-  labelWrap.append(workText, doneText);
-
-  const timer = document.createElement("span");
-  timer.className = "thought-line__timer";
-  timer.textContent = working ? "0.0s" : `${Number(elapsedSec || 0).toFixed(1)}s`;
-  if (!working) timer.setAttribute("data-done", "");
-
-  head.append(glyph, labelWrap);
-  if (showTimer) head.appendChild(timer);
-
-  if (hasTrace) {
-    const chevron = document.createElement("span");
-    chevron.className = "thought-line__chevron";
-    chevron.setAttribute("data-on", "");
-    chevron.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
-    head.appendChild(chevron);
+  const timer = showTimer ? document.createElement("span") : null;
+  if (timer) {
+    timer.className = "thought-line__timer";
+    timer.setAttribute("aria-hidden", "true");
+    if (!isWorking) timer.setAttribute("data-done", "");
+    timer.textContent = tlFmt(ds);
   }
 
+  const chevron = collapsible ? document.createElement("span") : null;
+  if (chevron) {
+    chevron.className = "thought-line__chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.innerHTML = `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+  }
+
+  const sr = document.createElement("span");
+  sr.className = "thought-line__sr";
+  sr.setAttribute("role", "status");
+  sr.textContent = isWorking ? label : showTimer ? `${doneText} ${tlSpoken(ds)}` : doneText;
+
+  head.append(glyph, stack);
+  if (timer) head.appendChild(timer);
+  if (chevron) head.appendChild(chevron);
+  head.appendChild(sr);
   root.appendChild(head);
 
+  /* ---- breathing glyph (and label when shimmer is off) ---- */
+  const stopAnims = () => {
+    anims.forEach(a => a.cancel());
+    anims = [];
+  };
+  const startBreath = () => {
+    stopAnims();
+    if (depth <= 0 || !glyph.animate) return;
+    const frames = [{ opacity: trough }, { opacity: 1 }, { opacity: trough }];
+    const base = { duration: period * 1000, easing: TL_EASE_IN_OUT, iterations: Infinity, fill: "both" };
+    anims.push(glyph.animate(frames, { ...base, delay: 0 }));
+    if (!sheen) anims.push(breath.animate(frames, { ...base, delay: 140 }));
+  };
+
+  /* ---- timer glides next to whichever label is active ---- */
+  const place = glide => {
+    if (!timer) return;
+    const active = isWorking ? workText : doneEl;
+    const shift = active.offsetWidth - stack.offsetWidth;
+    if (!glide) timer.style.transition = "none";
+    timer.style.transform = `translateX(${shift}px)`;
+    if (!glide) {
+      void timer.offsetWidth;
+      timer.style.transition = "";
+    }
+  };
+  const ro = new ResizeObserver(() => place(false));
+  ro.observe(workText);
+  ro.observe(doneEl);
+
+  const paint = value => {
+    ds = value;
+    if (timer) timer.textContent = tlFmt(value);
+  };
+
+  /* ---- trace (steps) ---- */
   let traceEl = null;
-  if (hasTrace) {
+  let stepsBox = null;
+
+  const syncOpen = () => {
+    const show = open && hasTrace;
+    root.toggleAttribute("data-open", show);
+    if (traceEl) {
+      traceEl.toggleAttribute("data-open", open);
+      traceEl.setAttribute("aria-hidden", String(!open));
+    }
+    if (collapsible && hasTrace) head.setAttribute("aria-expanded", String(open));
+  };
+
+  const ensureTrace = () => {
+    if (hasTrace) return;
+    hasTrace = true;
+    if (collapsible) {
+      head.setAttribute("data-toggle", "");
+      head.tabIndex = 0;
+      chevron?.setAttribute("data-on", "");
+    }
     traceEl = document.createElement("div");
     traceEl.className = "thought-line__trace";
-    if (open) traceEl.setAttribute("data-open", "");
     const fold = document.createElement("div");
     fold.className = "thought-line__fold";
-    const stepsBox = document.createElement("div");
+    stepsBox = document.createElement("div");
     stepsBox.className = "thought-line__steps";
-    steps.forEach((sText, idx) => {
-      const stepRow = document.createElement("div");
-      stepRow.className = "thought-line__step";
-      const isStepDone = !working || idx < steps.length - 1;
-      if (isStepDone) stepRow.setAttribute("data-done", "");
-      stepRow.innerHTML = `<span class="thought-line__mark">${isStepDone ? "✓" : '<i class="thought-line__pulse"></i>'}</span><span class="thought-line__step-text">${escapeHtml(sText)}</span>`;
-      stepsBox.appendChild(stepRow);
-    });
     fold.appendChild(stepsBox);
     traceEl.appendChild(fold);
     root.appendChild(traceEl);
+    syncOpen();
+  };
 
-    head.addEventListener("click", () => {
+  const markDone = row => {
+    row.setAttribute("data-done", "");
+    const mark = row.querySelector(".thought-line__mark");
+    if (mark) mark.innerHTML = TL_CHECK;
+  };
+
+  const pushStep = text => {
+    ensureTrace();
+    const prev = stepsBox.lastElementChild;
+    if (prev && !prev.hasAttribute("data-done")) markDone(prev);
+    const row = document.createElement("div");
+    row.className = "thought-line__step";
+    const done = !isWorking;
+    if (done) row.setAttribute("data-done", "");
+    row.innerHTML = `<span class="thought-line__mark" aria-hidden="true">${done ? TL_CHECK : '<i class="thought-line__pulse"></i>'}</span><span class="thought-line__step-text"></span>`;
+    row.querySelector(".thought-line__step-text").textContent = text;
+    stepsBox.appendChild(row);
+  };
+
+  head.addEventListener("click", () => {
+    if (collapsible && hasTrace) {
       open = !open;
-      head.setAttribute("aria-expanded", String(open));
-      if (open) { root.setAttribute("data-open", ""); traceEl.setAttribute("data-open", ""); }
-      else { root.removeAttribute("data-open"); traceEl.removeAttribute("data-open"); }
-    });
-  }
+      syncOpen();
+    }
+  });
 
-  const startedAt = performance.now();
-  const interval = working
-    ? setInterval(() => {
-        const ds = Math.floor((performance.now() - startedAt) / 100);
-        timer.textContent = ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`;
-      }, 100)
-    : null;
+  steps.forEach(pushStep);
+
+  /* ---- initial visual state ---- */
+  if (isWorking) {
+    startBreath();
+    interval = setInterval(() => paint(Math.floor((performance.now() - startedAt) / 100)), 100);
+  } else {
+    glyph.style.opacity = String(TL_GLYPH_DONE);
+  }
+  syncOpen();
 
   return {
     element: root,
     getElapsed() {
       return Number(((performance.now() - startedAt) / 1000).toFixed(1));
     },
+    addStep(text) {
+      pushStep(text);
+    },
+    queueSteps(list, gapMs = 1100) {
+      pending = list.slice();
+      const next = () => {
+        if (!isWorking || !pending.length) return;
+        pushStep(pending.shift());
+        if (pending.length) stepTimers.push(setTimeout(next, gapMs));
+      };
+      next();
+    },
     settle(finalElapsedSec) {
-      if (interval) clearInterval(interval);
+      if (!isWorking) return;
+      isWorking = false;
+      clearInterval(interval);
+      stepTimers.forEach(clearTimeout);
+      while (pending.length) pushStep(pending.shift());
+
+      if (typeof finalElapsedSec === "number" && !Number.isNaN(finalElapsedSec)) {
+        paint(Math.round(finalElapsedSec * 10));
+      }
+
+      const cur = parseFloat(getComputedStyle(glyph).opacity) || 1;
+      stopAnims();
+      glyph.style.transition = "none";
+      glyph.style.opacity = String(cur);
+      void glyph.offsetWidth;
+      glyph.style.transition = `opacity ${settleDuration}ms ${TL_EASE_OUT}`;
+      glyph.style.opacity = String(TL_GLYPH_DONE);
+
       root.removeAttribute("data-working");
       workText.removeAttribute("data-active");
-      doneText.setAttribute("data-active", "");
-      timer.setAttribute("data-done", "");
-      if (typeof finalElapsedSec === "number" && !Number.isNaN(finalElapsedSec)) {
-        timer.textContent = `${finalElapsedSec.toFixed(1)}s`;
-      }
-      if (traceEl) {
-        open = false;
-        head.setAttribute("aria-expanded", "false");
-        root.removeAttribute("data-open");
-        traceEl.removeAttribute("data-open");
-        traceEl.querySelectorAll(".thought-line__step").forEach(el => {
-          el.setAttribute("data-done", "");
-          const mark = el.querySelector(".thought-line__mark");
-          if (mark) mark.textContent = "✓";
-        });
-      }
+      doneEl.setAttribute("data-active", "");
+      timer?.setAttribute("data-done", "");
+
+      stepsBox?.querySelectorAll(".thought-line__step").forEach(markDone);
+      if (collapseOnSettle) open = false;
+      syncOpen();
+      place(true);
+      sr.textContent = showTimer ? `${doneText} ${tlSpoken(ds)}` : doneText;
     }
   };
 }
@@ -2220,9 +2381,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
             <span id="pbEffortLabel">High</span>
           </button>
           <span class="prompt-bar__spacer"></span>
-          <button type="button" class="prompt-bar__tool" id="pbMicBtn" aria-label="Dictate" title="Voice Dictation">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line></svg>
-          </button>
+          <span class="prompt-bar__voice" id="pbVoiceMount"></span>
           <button type="button" class="prompt-bar__send" id="pbSendBtn" disabled aria-label="Send">
             <svg class="prompt-bar__glyph" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
               <path id="pbGlyphPath" d="M12 4.5L18.5 11L14.25 11L14.25 19.5L9.75 19.5L9.75 11L5.5 11Z" />
@@ -2242,7 +2401,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
   const pbModelLabel = mountEl.querySelector("#pbModelLabel");
   const pbEffortBtn = mountEl.querySelector("#pbEffortBtn");
   const pbEffortLabel = mountEl.querySelector("#pbEffortLabel");
-  const pbMicBtn = mountEl.querySelector("#pbMicBtn");
   const pbSendBtn = mountEl.querySelector("#pbSendBtn");
   const pbGlyphPath = mountEl.querySelector("#pbGlyphPath");
   const pbSparks = mountEl.querySelector("#pbSparks");
@@ -2422,12 +2580,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
   pbPlusBtn.addEventListener("click", () => (menuKind === "at" ? closeMenu() : renderMenu("at", "")));
   pbModelBtn.addEventListener("click", () => (menuKind === "model" ? closeMenu() : renderMenu("model", "")));
   pbEffortBtn.addEventListener("click", () => (menuKind === "effort" ? closeMenu() : renderMenu("effort", "")));
-  pbMicBtn.addEventListener("click", () => {
-    listening = !listening;
-    pbMicBtn.toggleAttribute("data-on", listening);
-    pbInput.placeholder = listening ? "Listening…" : "Ask anything (@ sources, / commands)";
-    onDictate?.(listening);
-  });
   pbSendBtn.addEventListener("click", triggerSend);
   pbField.addEventListener("click", e => { if (e.target === pbField || e.target === pbSparks) pbInput.focus(); });
   document.addEventListener("pointerdown", e => { if (!pbRoot.contains(e.target)) closeMenu(); });
@@ -2480,7 +2632,8 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
     setHasAttachment(val) { hasAttachment = !!val; updateSendState(); },
     setDictationState(val) {
       listening = !!val;
-      pbMicBtn.toggleAttribute("data-on", listening);
+      pbRoot.toggleAttribute("data-voice", listening);
+      if (listening) closeMenu();
       pbInput.placeholder = listening ? "Listening…" : "Ask anything (@ sources, / commands)";
     },
     appendText(txt) {
@@ -2584,43 +2737,62 @@ async function handleFileSelected(file) {
   }
 }
 
-function setVoiceStrandsActive(active, label = "Voice active") {
-  appState.voiceActive = !!active;
-  $("voiceStrandsBar")?.classList.toggle("active", appState.voiceActive);
-  if ($("voiceStrandsLabel")) $("voiceStrandsLabel").textContent = label;
-  strandsApi?.setListening(appState.voiceActive);
-  promptBarApi?.setDictationState(appState.voiceActive);
-}
-
-function toggleDictation(forceState) {
+function startVoiceCapture() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
     showNotice("Voice dictation unsupported");
-    promptBarApi?.setDictationState(false);
-    return;
+    return false;
   }
-  const shouldStart = typeof forceState === "boolean" ? forceState : !appState.voiceActive;
-  if (!shouldStart) {
-    try { recognitionInstance?.stop(); } catch {}
-    setVoiceStrandsActive(false);
-    return;
-  }
-  const rec = new SpeechRecognition();
-  recognitionInstance = rec;
-  rec.lang = "en-US";
-  rec.onresult = event => {
-    const transcript = event.results[0][0].transcript;
-    promptBarApi?.appendText(transcript);
-  };
-  rec.onerror = () => setVoiceStrandsActive(false);
-  rec.onend = () => setVoiceStrandsActive(false);
   try {
-    setVoiceStrandsActive(true, "Listening…");
+    const rec = new SpeechRecognition();
+    rec.lang = "en-US";
+    rec.continuous = true;
+    rec.interimResults = false;
+    voiceTranscript = "";
+    voiceDiscard = false;
+    rec.onresult = ev => {
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) voiceTranscript += `${ev.results[i][0].transcript} `;
+      }
+    };
+    rec.onerror = ev => {
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        voiceDiscard = true;
+        showNotice("Microphone blocked");
+      } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
+        showNotice("Voice error");
+      }
+    };
+    rec.onend = () => {
+      if (recognitionInstance !== rec) return;
+      recognitionInstance = null;
+      appState.voiceActive = false;
+      voicePillApi?.stop("end", { silent: true });
+      promptBarApi?.setDictationState(false);
+      const text = voiceTranscript.trim();
+      voiceTranscript = "";
+      if (text && !voiceDiscard) promptBarApi?.appendText(text);
+    };
+    recognitionInstance = rec;
     rec.start();
+    appState.voiceActive = true;
+    promptBarApi?.setDictationState(true);
+    return true;
   } catch {
-    setVoiceStrandsActive(false);
+    recognitionInstance = null;
     showNotice("Microphone unavailable");
+    return false;
   }
+}
+
+function stopVoiceCapture(reason) {
+  if (reason === "cancel") {
+    voiceDiscard = true;
+    try { recognitionInstance?.abort(); } catch {}
+  } else {
+    try { recognitionInstance?.stop(); } catch {}
+  }
+  if (!recognitionInstance) promptBarApi?.setDictationState(false);
 }
 
 function getActiveSession() {
@@ -2687,7 +2859,7 @@ function createNewSession() {
   const newSess = {
     id: "thread_" + Date.now(),
     title: "New Chat",
-    persona: $("personaSelect")?.value || "default",
+    persona: "default",
     updatedAt: Date.now(),
     messages: []
   };
@@ -2962,7 +3134,6 @@ function renderHistory() {
     item.className = `history-item ${s.id === appState.currentId ? "active" : ""}`;
     item.onclick = () => {
       appState.currentId = s.id;
-      if ($("personaSelect")) $("personaSelect").value = s.persona || "default";
       renderHistory();
       renderMessages();
       closeDrawer();
@@ -3084,6 +3255,48 @@ function extractStreamDelta(line) {
   return payload;
 }
 
+/* ---- Auto chat naming: "<Type>: <topic>" from the first message ---- */
+const CHAT_TYPES = [
+  { label: "Debugging", re: /\b(debug|bug|error|exception|traceback|stack ?trace|not working|doesn'?t work|crash|fix|fails?|undefined|segfault|syntax)\b/i },
+  { label: "SQL", re: /\b(sql|mysql|query|select\s.+\sfrom|database|joins?|schema|postgres|sqlite)\b/i },
+  { label: "Code", re: /(```|\b(code|function|script|python|javascript|java|c\+\+|html|css|react|node|api|algorithm|regex|class|loop|array|compile|program)\b)/i },
+  { label: "Machine Learning", re: /\b(machine learning|ml|ai|neural|deep learning|model|dataset|training|regression|classification|nlp|llm|pandas|numpy|data science)\b/i },
+  { label: "Math", re: /\b(math|solve|equation|integral|derivative|matrix|probability|calculate|proof|theorem)\b|[0-9]\s*[+\-*/^=]\s*[0-9]/i },
+  { label: "Study", re: /\b(explain|what is|what are|how does|difference between|summari[sz]e|notes|exam|unit|syllabus|topic|concept|theory|define)\b/i },
+  { label: "Writing", re: /\b(write|draft|email|essay|letter|report|resume|cv|rewrite|paraphrase|proofread|caption|story|poem)\b/i },
+  { label: "Planning", re: /\b(plan|schedule|roadmap|timetable|itinerary|ideas?|brainstorm|suggest|recommend)\b/i }
+];
+const TITLE_STOPWORDS = new Set((
+  "a an the and or but if of to in on for with at by from as is are was were be been being do does did can could " +
+  "would should will shall may might must i me my we our you your it its this that these those please pls hey hi " +
+  "hello help need want like just some any about into out up down over how what why when where which who whom " +
+  "give tell show make let get got using use"
+).split(" "));
+
+function generateChatTitle(text, file) {
+  const raw = String(text || "").replace(/```[\s\S]*?```/g, " ").replace(/\s+/g, " ").trim();
+  const fileName = file?.name || "";
+  const probe = `${raw} ${fileName}`;
+
+  let type = "Chat";
+  for (const t of CHAT_TYPES) {
+    if (t.re.test(probe)) { type = t.label; break; }
+  }
+  if (type === "Chat" && file) type = "File";
+
+  const words = (raw || fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "))
+    .replace(/[^\w\s+#.-]/g, " ")
+    .split(/\s+/)
+    .filter(w => w && !TITLE_STOPWORDS.has(w.toLowerCase()));
+
+  let topic = words.slice(0, 4).join(" ") || raw.slice(0, 20);
+  topic = topic.charAt(0).toUpperCase() + topic.slice(1);
+
+  let title = topic ? `${type}: ${topic}` : type;
+  if (title.length > 30) title = title.slice(0, 29).trimEnd() + "…";
+  return title;
+}
+
 async function retryLastMessage() {
   const sess = getActiveSession();
   if (!sess || appState.isGenerating || sess.messages.length === 0) return;
@@ -3122,8 +3335,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   activeAbortController = new AbortController();
 
   if (sess.messages.length === 0) {
-    const titleBase = trimmed || `File: ${file?.name || "Attachment"}`;
-    sess.title = titleBase.slice(0, 28) + (titleBase.length > 28 ? "..." : "");
+    sess.title = generateChatTitle(trimmed, file);
     renderHistory();
   }
 
@@ -3150,11 +3362,12 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   const thought = createThoughtLineElement({
     label: appState.thinkingMode ? "Deep thinking…" : "Thinking…",
     doneLabel: "Thought for",
-    steps: thoughtSteps,
+    steps: [],
     working: true,
     showTimer: true
   });
   streamGroup.appendChild(thought.element);
+  if (thoughtSteps.length) thought.queueSteps(thoughtSteps, 1100);
 
   const liveBubble = document.createElement("div");
   liveBubble.className = "chat-bubble";
@@ -3177,7 +3390,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     }));
 
     const bodyPayload = {
-      app_name: $("personaSelect")?.value || "default",
+      app_name: "default",
       model: meta.model?.key || "qwen3-1.7b",
       effort: meta.effort || "High",
       thinking: appState.thinkingMode,
@@ -3312,13 +3525,6 @@ function bindEvents() {
     }
   });
 
-  if ($("personaSelect")) {
-    $("personaSelect").onchange = e => {
-      const s = getActiveSession();
-      if (s) { s.persona = e.target.value; persistSession(s); }
-    };
-  }
-
   document.querySelectorAll(".suggestion-pill").forEach(pill => {
     pill.onclick = () => sendMessage(pill.dataset.prompt, promptBarApi?.getCurrentMeta() || {});
   });
@@ -3390,7 +3596,6 @@ function init() {
         activeAbortController?.abort();
       },
       onAttach: () => $("fileInput")?.click(),
-      onDictate: active => toggleDictation(active),
       onEffortChange: level => {
         appState.thinkingMode = level === "High" || level === "Extra" || level === "Max";
         $("thinkingToggleBtn")?.classList.toggle("active", appState.thinkingMode);
@@ -3399,6 +3604,34 @@ function init() {
     });
   } catch (err) {
     console.warn("PromptBar skipped:", err);
+  }
+
+  try {
+    voicePillApi = mountVoicePill($("pbVoiceMount"), {
+      accentColor: "#f5f5f5",
+      iconColor: "#a1a1aa",
+      background: "#27272a",
+      size: 28,
+      shape: "pill",
+      reach: 8,
+      showTime: true,
+      waveform: true,
+      slideToCancel: true,
+      cancelDistance: 64,
+      attack: 40,
+      release: 240,
+      sensitivity: 1,
+      floor: 0.1,
+      openDuration: 200,
+      pressScale: 0.95,
+      mode: "auto",
+      holdAfter: 300,
+      reactive: "simulated",
+      onStart: () => startVoiceCapture(),
+      onStop: ({ reason }) => stopVoiceCapture(reason)
+    });
+  } catch (err) {
+    console.warn("VoicePill skipped:", err);
   }
 
   try {
@@ -3438,20 +3671,6 @@ function init() {
     });
   } catch (err) {
     console.warn("MetallicPaint skipped:", err);
-  }
-
-  try {
-    strandsApi = mountStrands($("voiceStrandsMount"), {
-      colors: ["#d95b56", "#ba5046", "#ffa24c", "#ffe0b3", "#93f1ff", "#3569fa", "#193d9b"],
-      count: 3,
-      speed: 1.1,
-      amplitude: 1.05,
-      glow: 1.1,
-      listening: false,
-      intro: true
-    });
-  } catch (err) {
-    console.warn("Strands skipped:", err);
   }
 
   initFirebaseSafely();

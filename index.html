@@ -26,21 +26,11 @@
           </button>
         </div>
 
-        <button type="button" id="newChatBtn" class="btn-new-chat">+ New Thread</button>
+        <button type="button" id="newChatBtn" class="btn-new-chat">+ New Chat</button>
 
         <div class="history-list" id="historyList"></div>
 
         <div class="sidebar-footer">
-          <div class="sidebar-section">
-            <label class="field-label" for="personaSelect">PERSONA</label>
-            <select id="personaSelect" class="select-input">
-              <option value="default">Default Companion</option>
-              <option value="coder">Code Architect</option>
-              <option value="tutor">CSE Tutor</option>
-              <option value="concise">Ultra Concise</option>
-            </select>
-          </div>
-
           <div class="sidebar-section">
             <label class="field-label" for="tunnelUrl">COLAB TUNNEL URL</label>
             <input
@@ -94,6 +84,12 @@
             </div>
             <button type="button" id="authActionBtn" class="btn-sync">Sync</button>
           </div>
+
+          <nav class="legal-links" aria-label="Legal">
+            <a href="./privacy.html">Privacy Policy</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="./terms.html">Terms &amp; Conditions</a>
+          </nav>
         </div>
       </div>
     </aside>
@@ -168,12 +164,6 @@
           </div>
           <button type="button" id="removeFileBtn" class="btn-remove-file" aria-label="Remove attachment">&times;</button>
         </div>
-
-        <div class="voice-strands-bar" id="voiceStrandsBar">
-          <div id="voiceStrandsMount" class="voice-strands-mount"></div>
-          <span id="voiceStrandsLabel" class="voice-strands-label">Listening…</span>
-        </div>
-
         <div id="promptBarMount"></div>
       </footer>
     </main>
@@ -186,7 +176,7 @@
         <h3>Cloud Sync</h3>
         <button type="button" id="closeAuthModal" class="modal-close">&times;</button>
       </div>
-      <p class="modal-desc">Sign in to sync your TESSERACT threads across devices.</p>
+      <p class="modal-desc">Sign in to sync your TESSERACT chats across devices.</p>
       <input type="email" id="authEmail" class="modal-input" placeholder="Email address" />
       <input type="password" id="authPassword" class="modal-input" placeholder="Password" />
       <div id="authError" class="auth-error"></div>
@@ -194,6 +184,7 @@
         <button type="button" id="loginBtn" class="btn-primary">Sign In</button>
         <button type="button" id="signupBtn" class="btn-secondary">Create Account</button>
       </div>
+      <p class="modal-legal">By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and <a href="./privacy.html">Privacy Policy</a>.</p>
     </div>
   </div>
 
