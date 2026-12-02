@@ -76,6 +76,18 @@ function formatText(raw) {
   return { html: safe, rawCodeBlocks: codeBlocks };
 }
 
+/* Qwen3 can emit its internal reasoning inside <think>…</think>. Show only
+   the final answer, even if the server did not strip it. */
+function stripThinkBlock(text) {
+  const raw = String(text ?? "");
+  if (!/<\/?think>/i.test(raw)) return raw;
+  let out = raw.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  if (/<think>/i.test(out)) out = out.split(/<think>/i)[0];
+  else if (/<\/think>/i.test(out)) out = out.split(/<\/think>/i).pop();
+  out = out.trim();
+  return out || "I ran out of room while thinking. Please try a shorter question, or turn Think off.";
+}
+
 function attachCopyHandlers(container, rawCodeBlocks = []) {
   container.querySelectorAll("[data-copy-btn]").forEach(btn => {
     btn.addEventListener("click", async e => {
@@ -2693,7 +2705,7 @@ async function handleFileSelected(file) {
       }
       if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "none";
       if ($("attachmentName")) $("attachmentName").textContent = file.name;
-      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Image preview ready`;
+      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Preview only, this model can't read images`;
     } else if (isPdf) {
       const rawText = await file.text();
       const extracted = rawText.replace(/[^\x20-\x7E\n\r]/g, " ").replace(/\s+/g, " ").trim();
@@ -3356,7 +3368,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
   if (!payloadOverride && file) {
     if (file.kind === "image") {
-      payloadContent = `${userPrompt}\n\n[Attached image: ${file.name} (${formatBytes(file.size)})]`;
+      payloadContent = `${userPrompt}\n\n[Note: the user attached an image named "${file.name}" (${formatBytes(file.size)}), but you cannot view images. Do not describe or guess its contents; tell the user you can only read text, and ask them to paste the text or describe the image.]`;
     } else if (file.kind === "pdf") {
       payloadContent = file.content
         ? `${userPrompt}\n\n--- Attached PDF Text: ${file.name} ---\n\`\`\`\n${file.content}\n\`\`\``
@@ -3484,6 +3496,8 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
       accumulatedReply = data.reply ?? "";
       if (data.latency_sec != null) serverLatency = Number(data.latency_sec);
     }
+
+    accumulatedReply = stripThinkBlock(accumulatedReply);
 
     const finalElapsed = serverLatency && !Number.isNaN(serverLatency) ? serverLatency : thought.getElapsed();
     thought.settle(finalElapsed);
