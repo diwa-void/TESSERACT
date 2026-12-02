@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#030812" />
-  <title>Privacy Policy · TESSERACT</title>
+  <title>Privacy Policy &middot; TESSERACT</title>
   <link rel="icon" type="image/png" href="./logo.png" />
   <link rel="stylesheet" href="./legal.css" />
 </head>
@@ -22,59 +22,40 @@
       <h1>Privacy Policy</h1>
       <p class="legal-meta">Effective December 2, 2026</p>
 
-      <p>This policy explains what TESSERACT does with your information. TESSERACT is a chat interface that talks to an AI model running on a backend you connect it to. The short version: your chats stay in your browser unless you choose to sign in for sync, and your messages go only to the backend address you enter.</p>
+      <p>This policy explains what TESSERACT does with your information. TESSERACT is a chat interface that connects to a backend model URL you enter. Your chats stay in your browser unless you sign in for optional cloud sync, and messages are sent only to the backend address you configure.</p>
 
-      <h2>1. Information stored on your device</h2>
-      <p>TESSERACT saves the following in your browser's local storage so the app works between visits:</p>
+      <h2>1. Stored on your device</h2>
+      <p>TESSERACT saves the following in browser local storage so your session continues between visits:</p>
       <ul>
-        <li>Your chat history (messages, chat titles and the names of files you attached).</li>
-        <li>The backend (tunnel) URL you enter in the sidebar.</li>
+        <li>Chat history (messages, chat titles, and attached file names).</li>
+        <li>The backend tunnel URL entered in the sidebar.</li>
       </ul>
-      <p>This data lives on your device. You can delete individual chats with the &times; button in the sidebar, or clear everything by clearing your browser's site data.</p>
+      <p>You can remove individual chats with the &times; button in the sidebar or clear all browser site data to wipe everything locally.</p>
 
-      <h2>2. Information sent to your backend</h2>
-      <p>When you send a message, TESSERACT sends a request to the tunnel URL you entered. The request includes:</p>
+      <h2>2. Sent to your backend</h2>
+      <p>When you send a message, TESSERACT sends a request to your configured tunnel URL containing:</p>
       <ul>
-        <li>The conversation so far, including your latest message.</li>
-        <li>The text of any file you attached (up to 12,000 characters), or an attached image encoded as base64.</li>
-        <li>Your selected model, effort level and whether deep thinking is on.</li>
+        <li>Conversation messages in the active thread.</li>
+        <li>Attached file text (up to 12,000 characters) or a base64 image payload.</li>
+        <li>The selected model key and token limit.</li>
       </ul>
-      <p>TESSERACT also sends a health check request to that address to show the Online or Offline status. Your messages are processed by whatever server sits behind that URL, so what happens to them there is determined by whoever runs that server, not by this interface. Only enter a URL for a backend you trust. Tunnel providers such as Cloudflare carry this traffic between your browser and the backend and are subject to their own policies.</p>
+      <p>TESSERACT also calls <code>/health</code> on that URL to show Online or Offline status. Traffic passes through your chosen backend and tunnel provider (such as Cloudflare).</p>
 
       <h2>3. Optional cloud sync</h2>
-      <p>Signing in is optional. If you create an account or sign in, TESSERACT uses Google Firebase to handle authentication and to store your chats so they sync across devices. In that case, your email address, your password (handled by Firebase Authentication, and never stored by TESSERACT in readable form) and your chat threads are stored in Firebase. Firebase may also keep browser storage on your device to remember that you are signed in. Signing out stops syncing. Deleting a chat while signed in also deletes that chat from cloud storage. If you want your account or synced data removed, contact us using the details below.</p>
-      <p>If cloud sync is not configured for this site, no account features are available and nothing is stored in the cloud.</p>
+      <p>Signing in is optional. When configured and used, Firebase Authentication and Firestore store your sign-in session and synced threads under your account. Signing out stops syncing, and deleting a thread while signed in removes it from cloud storage as well.</p>
 
       <h2>4. Voice dictation</h2>
-      <p>The microphone button uses your browser's built-in speech recognition. Depending on your browser, your audio may be processed by the browser vendor's speech service. TESSERACT only receives the resulting text and does not store audio. Your browser will ask for microphone permission first.</p>
+      <p>Voice input uses your browser's speech recognition API after permission is granted. TESSERACT inserts the recognized text into the composer and does not store raw audio.</p>
 
-      <h2>5. What we do not do</h2>
+      <h2>5. What we avoid</h2>
       <ul>
-        <li>No advertising and no advertising trackers.</li>
-        <li>No analytics or usage-tracking scripts in the app.</li>
-        <li>No selling of your personal information.</li>
-        <li>No cookies set by TESSERACT itself.</li>
+        <li>No ad networks or ad trackers.</li>
+        <li>No third-party analytics scripts embedded in the UI.</li>
+        <li>No selling of personal data.</li>
       </ul>
 
-      <h2>6. Retention</h2>
-      <p>Local chats stay on your device until you delete them or clear your browser data. Synced chats stay in your account until you delete them or the account is removed. We do not control what a connected backend keeps.</p>
-
-      <h2>7. Your choices</h2>
-      <ul>
-        <li>Use TESSERACT without an account and keep everything local.</li>
-        <li>Delete any chat at any time from the sidebar.</li>
-        <li>Sign out to stop cloud sync.</li>
-        <li>Do not attach files or images you do not want sent to your backend.</li>
-      </ul>
-
-      <h2>8. Children</h2>
-      <p>TESSERACT is not directed at children, and we do not knowingly collect information from them.</p>
-
-      <h2>9. Changes to this policy</h2>
-      <p>If this policy changes, the updated version will be posted on this page with a new effective date.</p>
-
-      <h2>10. Contact</h2>
-      <p>Questions or requests about your data: <a href="mailto:thisisyourdiwa@gmail.com">thisisyourdiwa@gmail.com</a></p>
+      <h2>6. Contact</h2>
+      <p>Questions or data requests: <a href="mailto:thisisyourdiwa@gmail.com">thisisyourdiwa@gmail.com</a></p>
     </main>
 
     <nav class="legal-foot" aria-label="Legal">

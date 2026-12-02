@@ -1,37 +1,43 @@
 import json
 import urllib.request
 
-TESSERACT_URL = "https://reasonably-realtors-layer-allied.trycloudflare.com"
+DEFAULT_URL = "https://reasonably-realtors-layer-allied.trycloudflare.com"
 
-# 1. Check /health
-with urllib.request.urlopen(f"{TESSERACT_URL}/health", timeout=15) as resp:
-    health = json.loads(resp.read().decode("utf-8"))
-print("HEALTH:", health)
 
-# 2. Send a test chat request to /chat
-payload = {
-    "app_name": "code-helper",
-    "thinking": False,
-    "max_new_tokens": 180,
-    "messages": [
-        {
-            "role": "user",
-            "content": "Give a 2-line explanation of why `items=[]` is risky as a default argument in Python.",
-        }
-    ],
-}
+def main():
+    with urllib.request.urlopen(f"{DEFAULT_URL}/health", timeout=15) as resp:
+        health = json.loads(resp.read().decode("utf-8"))
+    print("HEALTH:", health)
 
-req = urllib.request.Request(
-    f"{TESSERACT_URL}/chat",
-    data=json.dumps(payload).encode("utf-8"),
-    headers={"Content-Type": "application/json"},
-    method="POST",
-)
+    payload = {
+        "app_name": "code-helper",
+        "model": "qwen3-1.7b",
+        "max_new_tokens": 180,
+        "messages": [
+            {
+                "role": "user",
+                "content": "Give a 2-line explanation of why `items=[]` is risky as a default argument in Python.",
+            }
+        ],
+    }
 
-with urllib.request.urlopen(req, timeout=120) as resp:
-    res = json.loads(resp.read().decode("utf-8"))
+    req = urllib.request.Request(
+        f"{DEFAULT_URL}/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
 
-print("\nRESPONSE:", res["reply"])
-print(
-    f"Persona: {res['persona_applied']} | Tokens: {res['tokens_generated']} | Latency: {res['latency_sec']}s"
-)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+
+    print("\nRESPONSE:", res.get("reply", ""))
+    print(
+        f"Model: {res.get('model', 'unknown')} | "
+        f"Tokens: {res.get('tokens_generated', 0)} | "
+        f"Latency: {res.get('latency_sec', '?')}s"
+    )
+
+
+if __name__ == "__main__":
+    main()

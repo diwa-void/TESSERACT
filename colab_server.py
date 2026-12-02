@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-# 1. Remove mismatched torchaudio & install API/transformers deps without touching Colab's prebuilt torch
+# Remove mismatched torchaudio and install API/model packages without replacing Colab's torch
 subprocess.run(
     [sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchaudio"],
     check=False,
@@ -19,8 +19,8 @@ subprocess.run(
     check=True,
 )
 
-import torch
 import nest_asyncio
+import torch
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,7 +29,6 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 nest_asyncio.apply()
 
-# 2. Download & load BOTH Qwen3 models (the site's model picker chooses between them)
 MODEL_IDS = {
     "qwen3-1.7b": "Qwen/Qwen3-1.7B",
     "qwen3-0.6b": "Qwen/Qwen3-0.6B",
@@ -50,12 +49,11 @@ for key, hf_id in MODEL_IDS.items():
     )
     mdl.eval()
     MODELS[key] = (tok, mdl)
-print("Models loaded successfully.")
+print("Models ready.")
 
-# 3. FastAPI app + CORS + DIWA Creator Rule + Personas
 app = FastAPI(
     title="TESSERACT Core AI Service",
-    description="Central LLM inference API for TESSERACT portfolio projects",
+    description="Inference server for TESSERACT web and CLI clients",
     version="0.2.0",
 )
 
@@ -67,45 +65,35 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-CREATOR_RULE = (
-    r"IMPORTANT IDENTITY RULE: You are TESSERACT, an AI assistant created solely by DIWA \<>. "
-    r"If asked who created, built, or developed you, always state that DIWA \<\> created you. "
-    r"Never mention Alibaba, Qwen, or any external company or team. "
-)
-
-PERSONA_PRESETS = {
-    "study-assistant": CREATOR_RULE + (
-        "You are TESSERACT in Study Mode. Explain concepts in clear, simple language "
-        "with short steps or examples so they are easy to understand and remember."
+SYSTEM_PROMPTS = {
+    "study-assistant": (
+        "You are TESSERACT in Study Mode. Explain concepts clearly in plain language "
+        "with short steps or concrete examples."
     ),
-    "code-helper": CREATOR_RULE + (
-        "You are TESSERACT in Code Mode. Spot bugs directly, give clean working code, "
-        "and explain edge cases briefly."
+    "code-helper": (
+        "You are TESSERACT in Code Mode. Point out bugs directly, write clean code, "
+        "and keep explanations concise."
     ),
-    "game-ai": CREATOR_RULE + (
-        "You are TESSERACT in Game Mode. Stay in character, keep replies punchy, "
-        "and react directly to the player's situation."
+    "game-ai": (
+        "You are TESSERACT in Game Mode. Keep replies punchy and stay on topic."
     ),
-    "default": CREATOR_RULE + (
-        "You are TESSERACT, a practical, accurate, and concise AI assistant."
+    "default": (
+        "You are TESSERACT, a practical and concise AI assistant."
     ),
 }
 
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
-OUT_OF_ROOM = "Sorry, I couldn't produce an answer. Please try again."
+FALLBACK_REPLY = "Couldn't produce an answer for that prompt. Try rephrasing or shortening it."
 
 
 def clean_reply(text: str) -> str:
-    """Safety net: drop any <think> section so only the answer is returned."""
-    text = THINK_BLOCK.sub("", text)
-    if "<think>" in text:
-        # Unfinished <think> section: nothing usable after it.
-        text = text.split("<think>")[0]
-    elif "</think>" in text:
-        # Closing tag without an opening one: keep only what follows it.
-        text = text.split("</think>")[-1]
-    text = text.strip()
-    return text or OUT_OF_ROOM
+    cleaned = THINK_BLOCK.sub("", text)
+    if "<think>" in cleaned:
+        cleaned = cleaned.split("<think>")[0]
+    elif "</think>" in cleaned:
+        cleaned = cleaned.split("</think>")[-1]
+    cleaned = cleaned.strip()
+    return cleaned or FALLBACK_REPLY
 
 
 class ChatMessage(BaseModel):
@@ -115,8 +103,8 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
-    app_name: str = Field(default="default", description="Persona key")
-    model: str = Field(default=DEFAULT_MODEL_KEY, description="Model key from the site's picker")
+    app_name: str = Field(default="default")
+    model: str = Field(default=DEFAULT_MODEL_KEY)
     max_new_tokens: int = Field(default=512, ge=16, le=1024)
 
 
@@ -128,48 +116,43 @@ class ChatResponse(BaseModel):
     latency_sec: float
 
 
-def get_device() -> str:
-    return "cuda" if use_cuda else "cpu"
-
-
 @app.get("/health")
 def health_check():
     return {
         "status": "online",
         "service": "TESSERACT",
         "models": list(MODEL_IDS.keys()),
-        "device": get_device(),
+        "device": "cuda" if use_cuda else "cpu",
     }
 
 
 @app.post("/chat", response_model=ChatResponse)
 def chat_endpoint(req: ChatRequest):
-    start_time = time.time()
-
+    started = time.time()
     model_key = req.model if req.model in MODELS else DEFAULT_MODEL_KEY
     tokenizer, model = MODELS[model_key]
 
-    system_prompt = PERSONA_PRESETS.get(req.app_name, PERSONA_PRESETS["default"])
-    formatted_messages = [{"role": "system", "content": system_prompt}] + [
+    system_prompt = SYSTEM_PROMPTS.get(req.app_name, SYSTEM_PROMPTS["default"])
+    conversation = [{"role": "system", "content": system_prompt}] + [
         {"role": m.role, "content": m.content} for m in req.messages
     ]
 
     try:
         prompt_text = tokenizer.apply_chat_template(
-            formatted_messages,
+            conversation,
             tokenize=False,
             add_generation_prompt=True,
             enable_thinking=False,
         )
     except TypeError:
         prompt_text = tokenizer.apply_chat_template(
-            formatted_messages,
+            conversation,
             tokenize=False,
             add_generation_prompt=True,
         )
 
     inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
-    input_len = inputs["input_ids"].shape[1]
+    prompt_len = inputs["input_ids"].shape[1]
 
     with torch.no_grad():
         outputs = model.generate(
@@ -181,10 +164,10 @@ def chat_endpoint(req: ChatRequest):
             pad_token_id=tokenizer.eos_token_id,
         )
 
-    generated_ids = outputs[0][input_len:]
-    raw_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
-    reply_text = clean_reply(raw_text)
-    latency = round(time.time() - start_time, 2)
+    generated_ids = outputs[0][prompt_len:]
+    raw_reply = tokenizer.decode(generated_ids, skip_special_tokens=True)
+    reply_text = clean_reply(raw_reply)
+    latency = round(time.time() - started, 2)
 
     return ChatResponse(
         reply=reply_text,
@@ -195,7 +178,6 @@ def chat_endpoint(req: ChatRequest):
     )
 
 
-# 4. Start FastAPI server on port 8000
 def run_server():
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")
 
@@ -205,7 +187,6 @@ if "tesseract_server_thread" not in globals() or not tesseract_server_thread.is_
     tesseract_server_thread.start()
     time.sleep(1.5)
 
-# 5. Start Cloudflare Tunnel on port 8000
 if not os.path.exists("/usr/local/bin/cloudflared"):
     subprocess.run(
         [
@@ -225,7 +206,7 @@ if os.path.exists(log_path):
     os.remove(log_path)
 
 log_file = open(log_path, "w")
-tunnel_proc = subprocess.Popen(
+subprocess.Popen(
     ["cloudflared", "tunnel", "--url", "http://127.0.0.1:8000", "--no-autoupdate"],
     stdout=log_file,
     stderr=subprocess.STDOUT,

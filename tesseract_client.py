@@ -20,10 +20,15 @@ class TesseractClient:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def chat(self, messages: list[dict], thinking: bool = False, max_new_tokens: int = 256) -> dict:
+    def chat(
+        self,
+        messages: list[dict],
+        model: str = "qwen3-1.7b",
+        max_new_tokens: int = 256,
+    ) -> dict:
         payload = {
             "app_name": self.app_name,
-            "thinking": thinking,
+            "model": model,
             "max_new_tokens": max_new_tokens,
             "messages": messages,
         }

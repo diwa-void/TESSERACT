@@ -1,5 +1,5 @@
 /* ============================================================
-   CONFIGURATION & HELPERS
+   TESSERACT FRONTEND - STATE, UI WIDGETS & CHAT ENGINE
    ============================================================ */
 const FIREBASE_CONFIG = {
   apiKey: "YOUR_API_KEY",
@@ -28,16 +28,15 @@ const $ = id => document.getElementById(id);
 function showNotice(message) {
   if (!message) return;
   const statusEl = $("statusText");
-  if (statusEl) {
-    const prev = statusEl.textContent;
-    statusEl.textContent = message;
-    clearTimeout(showNotice._timer);
-    showNotice._timer = setTimeout(() => {
-      if ($("statusText") && $("statusText").textContent === message) {
-        $("statusText").textContent = prev;
-      }
-    }, 3200);
-  }
+  if (!statusEl) return;
+  const prev = statusEl.textContent;
+  statusEl.textContent = message;
+  clearTimeout(showNotice._timer);
+  showNotice._timer = setTimeout(() => {
+    if ($("statusText") && $("statusText").textContent === message) {
+      $("statusText").textContent = prev;
+    }
+  }, 3200);
 }
 
 function escapeHtml(str) {
@@ -76,8 +75,7 @@ function formatText(raw) {
   return { html: safe, rawCodeBlocks: codeBlocks };
 }
 
-/* Qwen3 can emit its internal reasoning inside <think>…</think>. Show only
-   the final answer, even if the server did not strip it. */
+// Qwen3 occasionally emits <think> blocks even when disabled; strip them cleanly.
 function stripThinkBlock(text) {
   const raw = String(text ?? "");
   if (!/<\/?think>/i.test(raw)) return raw;
@@ -85,7 +83,7 @@ function stripThinkBlock(text) {
   if (/<think>/i.test(out)) out = out.split(/<think>/i)[0];
   else if (/<\/think>/i.test(out)) out = out.split(/<\/think>/i).pop();
   out = out.trim();
-  return out || "Sorry, I couldn't produce an answer. Please try again.";
+  return out || "Couldn't get a clean response back. Try sending that again.";
 }
 
 function attachCopyHandlers(container, rawCodeBlocks = []) {
@@ -94,14 +92,14 @@ function attachCopyHandlers(container, rawCodeBlocks = []) {
       e.stopPropagation();
       const wrap = btn.closest(".code-block-wrap");
       const idx = Number(wrap?.dataset.codeIdx ?? -1);
-      const unescapedText = (rawCodeBlocks[idx] ?? wrap?.querySelector("code")?.textContent ?? "")
+      const textToCopy = (rawCodeBlocks[idx] ?? wrap?.querySelector("code")?.textContent ?? "")
         .replace(/&quot;/g, '"')
         .replace(/&gt;/g, ">")
         .replace(/&lt;/g, "<")
         .replace(/&amp;/g, "&");
 
       try {
-        await navigator.clipboard.writeText(unescapedText);
+        await navigator.clipboard.writeText(textToCopy);
         btn.textContent = "Copied!";
         btn.classList.add("copied");
         setTimeout(() => {
@@ -1038,7 +1036,7 @@ function mountGlowCursor(container, opts = {}) {
 }
 
 /* ============================================================
-   2. METALLIC PAINT HERO LOGO (FIXED SMOOTHSTEP & AUTO-KEY)
+   2. METALLIC PAINT HERO LOGO
    ============================================================ */
 const MP_WORKING_SIZE = 512;
 const MP_MAX_SIDE = 2048;
@@ -1553,6 +1551,51 @@ function mountMetallicPaint(container, opts = {}) {
     return () => {};
   }
 
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const settings = {
+    imageSrc: opts.imageSrc ?? "./logo.png",
+    tint: mpParseColor(opts.color ?? "#bae6fd", [0.73, 0.9, 0.99, 1]),
+    back: mpParseColor(opts.backgroundColor ?? "transparent", [0, 0, 0, 0]),
+    density: clampNum(opts.density ?? 2.2, 0.5, 12),
+    softness: clampNum(opts.softness ?? 0.12, 0, 1),
+    dispersion: clampNum(opts.dispersion ?? 0.35, -1, 1),
+    distortion: clampNum(opts.distortion ?? 0.08, 0, 1),
+    edgeBend: clampNum(opts.edgeBend ?? 0.65, 0, 1),
+    angle: opts.angle ?? 70,
+    speed: opts.speed ?? 1.2,
+    scale: Math.max(0.05, opts.scale ?? 0.95),
+    rotation: opts.rotation ?? 0,
+    mouseTilt: clampNum(opts.mouseTilt ?? 0.65, 0, 1.5),
+    lightMode: opts.lightMode ?? false,
+    intro: opts.intro ?? true,
+    paused: opts.paused ?? false,
+    dpr: opts.dpr
+  };
+
+  const mpState = {
+    raf: 0,
+    last: 0,
+    time: 0,
+    visible: true,
+    pending: false,
+    hasImage: false,
+    imageAspect: 1,
+    imageWidth: 1,
+    imageHeight: 1,
+    bounds: null,
+    width: 0,
+    height: 0,
+    revealStart: -1,
+    reveal: settings.intro && !reduce ? 0 : 1,
+    tiltX: 0,
+    tiltY: 0,
+    velocityX: 0,
+    velocityY: 0,
+    targetX: 0,
+    targetY: 0,
+    alive: true
+  };
+
   const onContextLost = e => {
     e.preventDefault();
     mpState.alive = false;
@@ -1606,51 +1649,6 @@ function mountMetallicPaint(container, opts = {}) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-
-  const settings = {
-    imageSrc: opts.imageSrc ?? "./logo.png",
-    tint: mpParseColor(opts.color ?? "#bae6fd", [0.73, 0.9, 0.99, 1]),
-    back: mpParseColor(opts.backgroundColor ?? "transparent", [0, 0, 0, 0]),
-    density: clampNum(opts.density ?? 2.2, 0.5, 12),
-    softness: clampNum(opts.softness ?? 0.12, 0, 1),
-    dispersion: clampNum(opts.dispersion ?? 0.35, -1, 1),
-    distortion: clampNum(opts.distortion ?? 0.08, 0, 1),
-    edgeBend: clampNum(opts.edgeBend ?? 0.65, 0, 1),
-    angle: opts.angle ?? 70,
-    speed: opts.speed ?? 1.2,
-    scale: Math.max(0.05, opts.scale ?? 0.95),
-    rotation: opts.rotation ?? 0,
-    mouseTilt: clampNum(opts.mouseTilt ?? 0.65, 0, 1.5),
-    lightMode: opts.lightMode ?? false,
-    intro: opts.intro ?? true,
-    paused: opts.paused ?? false,
-    dpr: opts.dpr
-  };
-
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const mpState = {
-    raf: 0,
-    last: 0,
-    time: 0,
-    visible: true,
-    pending: false,
-    hasImage: false,
-    imageAspect: 1,
-    imageWidth: 1,
-    imageHeight: 1,
-    bounds: null,
-    width: 0,
-    height: 0,
-    revealStart: -1,
-    reveal: settings.intro && !reduce ? 0 : 1,
-    tiltX: 0,
-    tiltY: 0,
-    velocityX: 0,
-    velocityY: 0,
-    targetX: 0,
-    targetY: 0,
-    alive: true
-  };
 
   const resize = () => {
     const rect = container.getBoundingClientRect();
@@ -1826,8 +1824,7 @@ function mountMetallicPaint(container, opts = {}) {
 }
 
 /* ============================================================
-   3. VOICE PILL (vanilla port, simulated reactive level)
-   Tap = toggle recording, hold = push-to-talk, slide left = cancel.
+   3. VOICE PILL (TAP TO TOGGLE, HOLD TO TALK, SLIDE LEFT = CANCEL)
    ============================================================ */
 const VP_MIC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>`;
 const VP_STOP = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>`;
@@ -1864,7 +1861,6 @@ function mountVoicePill(container, opts = {}) {
     pressScale: 0.95,
     mode: "auto",
     holdAfter: 300,
-    reactive: "simulated",
     onStart: null,
     onStop: null,
     ...opts
@@ -1890,7 +1886,7 @@ function mountVoicePill(container, opts = {}) {
       <span class="voice-pill__stop">${VP_STOP}</span>
     </span>
     <span class="voice-pill__body" aria-hidden="true">
-      ${o.waveform ? `<span class="voice-pill__wave">${'<i></i>'.repeat(VP_BARS)}</span>` : ""}
+      ${o.waveform ? `<span class="voice-pill__wave">${"<i></i>".repeat(VP_BARS)}</span>` : ""}
       ${o.showTime ? `<span class="voice-pill__time">0:00</span>` : ""}
       <span class="voice-pill__hint"></span>
     </span>
@@ -1904,7 +1900,7 @@ function mountVoicePill(container, opts = {}) {
   const srEl = btn.querySelector(".voice-pill__sr");
 
   let active = false;
-  let mode = null; // "hold" | "toggle"
+  let mode = null;
   let startedAt = 0;
   let raf = 0;
   let last = 0;
@@ -2006,7 +2002,6 @@ function mountVoicePill(container, opts = {}) {
     btn.setAttribute("data-pressed", "");
     btn.style.setProperty("--vp-s", String(o.pressScale));
     if (active) {
-      // already recording in toggle mode: a tap stops it
       finish("tap");
       return;
     }
@@ -2085,7 +2080,7 @@ function mountVoicePill(container, opts = {}) {
 }
 
 /* ============================================================
-   4. THOUGHTLINE CONTROLLER (vanilla port of ThoughtLine)
+   4. THOUGHTLINE CONTROLLER (RESPONSE TIMING & TRACE)
    ============================================================ */
 const TL_EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 const TL_EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
@@ -2098,7 +2093,7 @@ const tlSpoken = ds =>
     : `${Math.floor(ds / 600)} minutes ${((ds % 600) / 10).toFixed(1)} seconds`;
 
 function createThoughtLineElement({
-  label = "Thinking…",
+  label = "Working…",
   doneLabel = "",
   steps = [],
   working = true,
@@ -2114,7 +2109,7 @@ function createThoughtLineElement({
   shimmerDuration = 1.8
 } = {}) {
   const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const doneText = doneLabel || (showTimer ? "Thought for" : "Done thinking");
+  const doneText = doneLabel || (showTimer ? "Done in" : "Done");
   const depth = reduce ? Math.min(breathDepth, 0.2) : breathDepth;
   const period = reduce ? breathPeriod * 1.5 : breathPeriod;
   const trough = 1 - depth;
@@ -2126,8 +2121,6 @@ function createThoughtLineElement({
   let ds = Math.round(Number(elapsedSec || 0) * 10);
   let interval = 0;
   let anims = [];
-  let pending = [];
-  const stepTimers = [];
   const startedAt = performance.now();
 
   const root = document.createElement("div");
@@ -2194,11 +2187,11 @@ function createThoughtLineElement({
   head.appendChild(sr);
   root.appendChild(head);
 
-  /* ---- breathing glyph (and label when shimmer is off) ---- */
   const stopAnims = () => {
     anims.forEach(a => a.cancel());
     anims = [];
   };
+
   const startBreath = () => {
     stopAnims();
     if (depth <= 0 || !glyph.animate) return;
@@ -2208,7 +2201,6 @@ function createThoughtLineElement({
     if (!sheen) anims.push(breath.animate(frames, { ...base, delay: 140 }));
   };
 
-  /* ---- timer glides next to whichever label is active ---- */
   const place = glide => {
     if (!timer) return;
     const active = isWorking ? workText : doneEl;
@@ -2220,6 +2212,7 @@ function createThoughtLineElement({
       timer.style.transition = "";
     }
   };
+
   const ro = new ResizeObserver(() => place(false));
   ro.observe(workText);
   ro.observe(doneEl);
@@ -2229,7 +2222,6 @@ function createThoughtLineElement({
     if (timer) timer.textContent = tlFmt(value);
   };
 
-  /* ---- trace (steps) ---- */
   let traceEl = null;
   let stepsBox = null;
 
@@ -2291,7 +2283,6 @@ function createThoughtLineElement({
 
   steps.forEach(pushStep);
 
-  /* ---- initial visual state ---- */
   if (isWorking) {
     startBreath();
     interval = setInterval(() => paint(Math.floor((performance.now() - startedAt) / 100)), 100);
@@ -2305,24 +2296,11 @@ function createThoughtLineElement({
     getElapsed() {
       return Number(((performance.now() - startedAt) / 1000).toFixed(1));
     },
-    addStep(text) {
-      pushStep(text);
-    },
-    queueSteps(list, gapMs = 1100) {
-      pending = list.slice();
-      const next = () => {
-        if (!isWorking || !pending.length) return;
-        pushStep(pending.shift());
-        if (pending.length) stepTimers.push(setTimeout(next, gapMs));
-      };
-      next();
-    },
     settle(finalElapsedSec) {
       if (!isWorking) return;
       isWorking = false;
       clearInterval(interval);
-      stepTimers.forEach(clearTimeout);
-      while (pending.length) pushStep(pending.shift());
+      ro.disconnect();
 
       if (typeof finalElapsedSec === "number" && !Number.isNaN(finalElapsedSec)) {
         paint(Math.round(finalElapsedSec * 10));
@@ -2351,7 +2329,7 @@ function createThoughtLineElement({
 }
 
 /* ============================================================
-   5. PROMPTBAR CONTROLLER
+   5. PROMPTBAR CONTROLLER (NO EFFORT PICKER)
    ============================================================ */
 const PB_SOURCES = [
   { key: "files", name: "Photos & files", description: "Upload from this device", attach: true },
@@ -2371,25 +2349,19 @@ const PB_MODELS = [
   { key: "qwen3-1.7b", name: "Qwen3 1.7B", tag: "Colab T4" },
   { key: "qwen3-0.6b", name: "Qwen3 0.6B", tag: "Fast" }
 ];
-const PB_EFFORTS = ["Low", "Medium", "High", "Extra", "Max"];
 
-function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffortChange }) {
+function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   if (!mountEl) return null;
   mountEl.innerHTML = `
     <div class="prompt-bar" id="pbRoot">
       <div class="prompt-bar__menu" id="pbMenu" style="display:none;"></div>
       <div class="prompt-bar__field" id="pbField">
-        <canvas class="prompt-bar__sparks" id="pbSparks"></canvas>
         <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ sources, / commands)" aria-label="Prompt"></textarea>
         <div class="prompt-bar__bar">
           <button type="button" class="prompt-bar__tool" id="pbPlusBtn" aria-label="Add files and sources" title="Sources & Files">+</button>
           <button type="button" class="prompt-bar__pick" id="pbModelBtn" aria-label="Choose model">
             <span id="pbModelLabel">Qwen3 1.7B</span>
             <span style="font-size:10px;">▾</span>
-          </button>
-          <button type="button" class="prompt-bar__pick" id="pbEffortBtn" aria-label="Choose effort">
-            <span>✦</span>
-            <span id="pbEffortLabel">High</span>
           </button>
           <span class="prompt-bar__spacer"></span>
           <span class="prompt-bar__voice" id="pbVoiceMount"></span>
@@ -2410,29 +2382,15 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
   const pbPlusBtn = mountEl.querySelector("#pbPlusBtn");
   const pbModelBtn = mountEl.querySelector("#pbModelBtn");
   const pbModelLabel = mountEl.querySelector("#pbModelLabel");
-  const pbEffortBtn = mountEl.querySelector("#pbEffortBtn");
-  const pbEffortLabel = mountEl.querySelector("#pbEffortLabel");
   const pbSendBtn = mountEl.querySelector("#pbSendBtn");
   const pbGlyphPath = mountEl.querySelector("#pbGlyphPath");
-  const pbSparks = mountEl.querySelector("#pbSparks");
 
   let menuKind = null;
   let modelIdx = 0;
-  let effortIdx = 2;
   let busy = false;
   let hasAttachment = false;
   let listening = false;
   let dismissed = false;
-  let sparkEnergy = 0;
-
-  const isMax = () => effortIdx === PB_EFFORTS.length - 1;
-  const syncMaxState = () => {
-    const maxed = isMax();
-    pbRoot.toggleAttribute("data-max", maxed);
-    pbField.toggleAttribute("data-max", maxed);
-    pbEffortBtn.toggleAttribute("data-max", maxed);
-  };
-  syncMaxState();
 
   const updateSendState = () => {
     const armed = busy || pbInput.value.trim().length > 0 || hasAttachment;
@@ -2452,7 +2410,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
     pbMenu.innerHTML = "";
     pbPlusBtn.removeAttribute("data-on");
     pbModelBtn.removeAttribute("data-on");
-    pbEffortBtn.removeAttribute("data-on");
   };
 
   const parseToken = text => {
@@ -2467,44 +2424,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
     pbMenu.setAttribute("data-kind", kind);
     pbPlusBtn.toggleAttribute("data-on", kind === "at");
     pbModelBtn.toggleAttribute("data-on", kind === "model");
-    pbEffortBtn.toggleAttribute("data-on", kind === "effort");
-
-    if (kind === "effort") {
-      const level = PB_EFFORTS[effortIdx];
-      const pct = (effortIdx / (PB_EFFORTS.length - 1)) * 100;
-      pbMenu.innerHTML = `
-        <div class="prompt-bar__effort-head">
-          <span class="prompt-bar__effort-title">Effort</span>
-          <span class="prompt-bar__effort-level">${level}</span>
-        </div>
-        <div class="prompt-bar__effort-ends"><span>Faster</span><span>Smarter</span></div>
-        <div class="prompt-bar__effort-track" id="pbEffortTrack" style="--pb-effort-x:${pct}%; --pb-effort-fill:${pct}%;">
-          <span class="prompt-bar__effort-fill"></span>
-          <span class="prompt-bar__effort-thumb"></span>
-        </div>
-      `;
-      const track = pbMenu.querySelector("#pbEffortTrack");
-      const updateFromEvent = e => {
-        const rect = track.getBoundingClientRect();
-        const k = clampNum((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        const nextIdx = Math.round(k * (PB_EFFORTS.length - 1));
-        if (nextIdx !== effortIdx) {
-          effortIdx = nextIdx;
-          pbEffortLabel.textContent = PB_EFFORTS[effortIdx];
-          syncMaxState();
-          onEffortChange?.(PB_EFFORTS[effortIdx]);
-          renderMenu("effort");
-        }
-      };
-      track.addEventListener("pointerdown", e => {
-        track.setPointerCapture?.(e.pointerId);
-        updateFromEvent(e);
-      });
-      track.addEventListener("pointermove", e => {
-        if (e.buttons & 1) updateFromEvent(e);
-      });
-      return;
-    }
 
     const items = kind === "at"
       ? PB_SOURCES.filter(s => s.name.toLowerCase().includes(queryStr))
@@ -2565,7 +2484,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
     }
     const text = pbInput.value.trim();
     if (!text && !hasAttachment) return;
-    onSend?.(text, { model: PB_MODELS[modelIdx], effort: PB_EFFORTS[effortIdx] });
+    onSend?.(text, { model: PB_MODELS[modelIdx] });
     pbInput.value = "";
     autoResizeInput();
     dismissed = false;
@@ -2574,7 +2493,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
   };
 
   pbInput.addEventListener("input", () => {
-    sparkEnergy = Math.min(1.6, sparkEnergy + 0.22);
     dismissed = false;
     autoResizeInput();
     updateSendState();
@@ -2590,54 +2508,13 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
 
   pbPlusBtn.addEventListener("click", () => (menuKind === "at" ? closeMenu() : renderMenu("at", "")));
   pbModelBtn.addEventListener("click", () => (menuKind === "model" ? closeMenu() : renderMenu("model", "")));
-  pbEffortBtn.addEventListener("click", () => (menuKind === "effort" ? closeMenu() : renderMenu("effort", "")));
   pbSendBtn.addEventListener("click", triggerSend);
-  pbField.addEventListener("click", e => { if (e.target === pbField || e.target === pbSparks) pbInput.focus(); });
+  pbField.addEventListener("click", e => { if (e.target === pbField) pbInput.focus(); });
   document.addEventListener("pointerdown", e => { if (!pbRoot.contains(e.target)) closeMenu(); });
-
-  let sparkRaf = 0;
-  let lastT = performance.now();
-  const parts = [];
-  const tickSparks = now => {
-    const dt = Math.min(0.05, (now - lastT) / 1000);
-    lastT = now;
-    const rect = pbSparks.getBoundingClientRect();
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const pw = Math.max(1, Math.round(rect.width * dpr));
-    const ph = Math.max(1, Math.round(rect.height * dpr));
-    if (pbSparks.width !== pw || pbSparks.height !== ph) {
-      pbSparks.width = pw;
-      pbSparks.height = ph;
-    }
-    const ctx = pbSparks.getContext("2d");
-    if (ctx) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, rect.width, rect.height);
-      if (isMax()) {
-        sparkEnergy *= Math.exp(-dt / 0.8);
-        if (parts.length < 24 && Math.random() < dt * 8) {
-          parts.push({ x: Math.random() * rect.width, y: rect.height + 2, vy: -(8 + Math.random() * 10), life: 0, span: 2 + Math.random() * 2 });
-        }
-        ctx.fillStyle = "#7dd3fc";
-        for (let i = parts.length - 1; i >= 0; i--) {
-          const p = parts[i];
-          p.life += dt;
-          p.y += p.vy * dt * (1 + sparkEnergy * 2);
-          if (p.life > p.span || p.y < -4) { parts.splice(i, 1); continue; }
-          ctx.globalAlpha = Math.sin((p.life / p.span) * Math.PI) * 0.75;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, 1.3, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-    sparkRaf = requestAnimationFrame(tickSparks);
-  };
-  sparkRaf = requestAnimationFrame(tickSparks);
 
   return {
     getCurrentMeta() {
-      return { model: PB_MODELS[modelIdx], effort: PB_EFFORTS[effortIdx] };
+      return { model: PB_MODELS[modelIdx] };
     },
     setBusy(val) { busy = !!val; updateSendState(); },
     setHasAttachment(val) { hasAttachment = !!val; updateSendState(); },
@@ -2653,7 +2530,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onDictate, onEffort
       updateSendState();
       pbInput.focus();
     },
-    destroy() { cancelAnimationFrame(sparkRaf); }
+    destroy() { closeMenu(); }
   };
 }
 
@@ -2689,7 +2566,7 @@ async function handleFileSelected(file) {
   const isPdf = file.type === "application/pdf" || PDF_EXT.test(file.name);
   const maxSize = isImage ? 6 * 1024 * 1024 : 4 * 1024 * 1024;
   if (file.size > maxSize) {
-    showNotice(`File over ${formatBytes(maxSize)}`);
+    showNotice(`File exceeds ${formatBytes(maxSize)} limit`);
     if ($("fileInput")) $("fileInput").value = "";
     return;
   }
@@ -2704,7 +2581,7 @@ async function handleFileSelected(file) {
       }
       if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "none";
       if ($("attachmentName")) $("attachmentName").textContent = file.name;
-      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Preview only, this model can't read images`;
+      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Preview only (text model)`;
     } else if (isPdf) {
       const rawText = await file.text();
       const extracted = rawText.replace(/[^\x20-\x7E\n\r]/g, " ").replace(/\s+/g, " ").trim();
@@ -2713,16 +2590,15 @@ async function handleFileSelected(file) {
         name: file.name,
         size: file.size,
         kind: "pdf",
-        content: hasReadable ? extracted.slice(0, MAX_FILE_CHARS) : "",
-        truncated: extracted.length > MAX_FILE_CHARS
+        content: hasReadable ? extracted.slice(0, MAX_FILE_CHARS) : ""
       };
       $("attachmentThumb")?.classList.remove("visible");
       if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
       if ($("attachmentName")) $("attachmentName").textContent = file.name;
       if ($("attachmentMeta")) {
         $("attachmentMeta").textContent = hasReadable
-          ? `${formatBytes(file.size)} • PDF text sample`
-          : `${formatBytes(file.size)} • PDF attached (no text layer)`;
+          ? `${formatBytes(file.size)} • PDF text extracted`
+          : `${formatBytes(file.size)} • PDF attached (scanned/no text layer)`;
       }
     } else {
       let content = await file.text();
@@ -2731,19 +2607,19 @@ async function handleFileSelected(file) {
         content = content.slice(0, MAX_FILE_CHARS);
         truncated = true;
       }
-      appState.attachedFile = { name: file.name, size: file.size, kind: "text", content, truncated };
+      appState.attachedFile = { name: file.name, size: file.size, kind: "text", content };
       $("attachmentThumb")?.classList.remove("visible");
       if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
       if ($("attachmentName")) $("attachmentName").textContent = file.name;
       if ($("attachmentMeta")) {
-        $("attachmentMeta").textContent = `${formatBytes(file.size)}${truncated ? " • trimmed to fit context" : ""}`;
+        $("attachmentMeta").textContent = `${formatBytes(file.size)}${truncated ? " • trimmed to 12k chars" : ""}`;
       }
     }
 
     $("attachmentTray")?.classList.add("open");
     promptBarApi?.setHasAttachment(true);
   } catch {
-    showNotice("Could not read file");
+    showNotice("Unable to read that file");
     clearAttachedFile();
   }
 }
@@ -2751,7 +2627,7 @@ async function handleFileSelected(file) {
 function startVoiceCapture() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    showNotice("Voice dictation unsupported");
+    showNotice("Speech recognition isn't supported here");
     return false;
   }
   try {
@@ -2769,9 +2645,9 @@ function startVoiceCapture() {
     rec.onerror = ev => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
         voiceDiscard = true;
-        showNotice("Microphone blocked");
+        showNotice("Microphone permission denied");
       } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
-        showNotice("Voice error");
+        showNotice("Voice capture ran into an issue");
       }
     };
     rec.onend = () => {
@@ -2791,7 +2667,7 @@ function startVoiceCapture() {
     return true;
   } catch {
     recognitionInstance = null;
-    showNotice("Microphone unavailable");
+    showNotice("Couldn't start microphone");
     return false;
   }
 }
@@ -2828,7 +2704,6 @@ function saveLocalSessions() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
   } catch {
-    // Trim oldest non-active sessions if storage quota is exceeded
     while (appState.sessions.length > 1) {
       const idx = appState.sessions.findIndex(s => s.id !== appState.currentId);
       if (idx === -1) break;
@@ -2870,7 +2745,6 @@ function createNewSession() {
   const newSess = {
     id: "thread_" + Date.now(),
     title: "New Chat",
-    persona: "default",
     updatedAt: Date.now(),
     messages: []
   };
@@ -2951,7 +2825,7 @@ async function initFirebaseSafely() {
       }
     });
   } catch (err) {
-    console.warn("Firebase unavailable, using local storage:", err);
+    console.warn("Firebase unavailable, falling back to local storage:", err);
     loadLocal();
   }
 }
@@ -2965,9 +2839,6 @@ function fetchWithTimeout(url, ms = 5000) {
   return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(id));
 }
 
-/* Turns whatever the user pasted into a clean backend base URL, or "" if it
-   can't be a valid address. Adds https:// if missing, drops query/hash and
-   a trailing /chat or /health (the app appends those itself). */
 function normalizeTunnelUrl(raw) {
   let v = String(raw ?? "").replace(/\s+/g, "");
   if (!v) return "";
@@ -3011,8 +2882,6 @@ async function checkBackendHealth(explicitUrl = "") {
   }
 }
 
-/* Single entry point for linking a pasted/typed tunnel URL to the chat
-   engine: saves it, makes sendMessage() use it, and verifies /health. */
 async function connectTunnel(raw, { rewriteInput = false } = {}) {
   const url = normalizeTunnelUrl(raw);
   if (!url) {
@@ -3026,7 +2895,6 @@ async function connectTunnel(raw, { rewriteInput = false } = {}) {
   if (rewriteInput && inputEl) inputEl.value = url;
   appState.deployedTunnelUrl = url;
   try { localStorage.setItem(URL_KEY, url); } catch {}
-  window.dispatchEvent(new CustomEvent("tesseract:deploy-url", { detail: { url } }));
   return await checkBackendHealth(url);
 }
 
@@ -3035,12 +2903,12 @@ async function deployTunnelSignal() {
   const raw = (inputEl?.value || "").trim();
   if (!raw) {
     inputEl?.focus();
-    showNotice("Enter tunnel URL");
+    showNotice("Paste a tunnel URL first");
     return false;
   }
   if (!normalizeTunnelUrl(raw)) {
     inputEl?.focus();
-    showNotice("Invalid tunnel URL");
+    showNotice("That URL doesn't look valid");
     return false;
   }
   return await connectTunnel(raw, { rewriteInput: true });
@@ -3227,9 +3095,9 @@ function renderMessages() {
 
     if (m.role === "assistant" && m.thought) {
       const settledThought = createThoughtLineElement({
-        label: "Thinking…",
-        doneLabel: "Thought for",
-        steps: m.thought.steps || [],
+        label: "Working…",
+        doneLabel: "Done in",
+        steps: [],
         working: false,
         elapsedSec: m.thought.elapsedSec || 0,
         showTimer: true
@@ -3302,17 +3170,17 @@ function extractStreamDelta(line) {
   return payload;
 }
 
-/* ---- Auto chat naming: "<Type>: <topic>" from the first message ---- */
 const CHAT_TYPES = [
-  { label: "Debugging", re: /\b(debug|bug|error|exception|traceback|stack ?trace|not working|doesn'?t work|crash|fix|fails?|undefined|segfault|syntax)\b/i },
+  { label: "Debug", re: /\b(debug|bug|error|exception|traceback|stack ?trace|not working|doesn'?t work|crash|fix|fails?|undefined|segfault|syntax)\b/i },
   { label: "SQL", re: /\b(sql|mysql|query|select\s.+\sfrom|database|joins?|schema|postgres|sqlite)\b/i },
   { label: "Code", re: /(```|\b(code|function|script|python|javascript|java|c\+\+|html|css|react|node|api|algorithm|regex|class|loop|array|compile|program)\b)/i },
-  { label: "Machine Learning", re: /\b(machine learning|ml|ai|neural|deep learning|model|dataset|training|regression|classification|nlp|llm|pandas|numpy|data science)\b/i },
+  { label: "ML", re: /\b(machine learning|ml|ai|neural|deep learning|model|dataset|training|regression|classification|nlp|llm|pandas|numpy|data science)\b/i },
   { label: "Math", re: /\b(math|solve|equation|integral|derivative|matrix|probability|calculate|proof|theorem)\b|[0-9]\s*[+\-*/^=]\s*[0-9]/i },
   { label: "Study", re: /\b(explain|what is|what are|how does|difference between|summari[sz]e|notes|exam|unit|syllabus|topic|concept|theory|define)\b/i },
-  { label: "Writing", re: /\b(write|draft|email|essay|letter|report|resume|cv|rewrite|paraphrase|proofread|caption|story|poem)\b/i },
-  { label: "Planning", re: /\b(plan|schedule|roadmap|timetable|itinerary|ideas?|brainstorm|suggest|recommend)\b/i }
+  { label: "Draft", re: /\b(write|draft|email|essay|letter|report|resume|cv|rewrite|paraphrase|proofread|caption|story|poem)\b/i },
+  { label: "Plan", re: /\b(plan|schedule|roadmap|timetable|itinerary|ideas?|brainstorm|suggest|recommend)\b/i }
 ];
+
 const TITLE_STOPWORDS = new Set((
   "a an the and or but if of to in on for with at by from as is are was were be been being do does did can could " +
   "would should will shall may might must i me my we our you your it its this that these those please pls hey hi " +
@@ -3367,11 +3235,11 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
   if (!payloadOverride && file) {
     if (file.kind === "image") {
-      payloadContent = `${userPrompt}\n\n[Note: the user attached an image named "${file.name}" (${formatBytes(file.size)}), but you cannot view images. Do not describe or guess its contents; tell the user you can only read text, and ask them to paste the text or describe the image.]`;
+      payloadContent = `${userPrompt}\n\n[Note: the user attached an image named "${file.name}" (${formatBytes(file.size)}), but you cannot view images. Tell the user you only process text and ask them to paste text or describe what is in the image.]`;
     } else if (file.kind === "pdf") {
       payloadContent = file.content
         ? `${userPrompt}\n\n--- Attached PDF Text: ${file.name} ---\n\`\`\`\n${file.content}\n\`\`\``
-        : `${userPrompt}\n\n[Attached PDF: ${file.name} (${formatBytes(file.size)}) — no plain text layer detected]`;
+        : `${userPrompt}\n\n[Attached PDF: ${file.name} (${formatBytes(file.size)}) — no extractable text layer]`;
     } else {
       payloadContent = `${userPrompt}\n\n--- Attached File: ${file.name} ---\n\`\`\`\n${file.content}\n\`\`\``;
     }
@@ -3397,16 +3265,14 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   clearAttachedFile();
   renderMessages();
 
-  const thoughtSteps = [];
-
   const feed = $("chatFeed");
   const streamGroup = document.createElement("div");
   streamGroup.className = "msg-group assistant";
   streamGroup.id = "typingNode";
 
   const thought = createThoughtLineElement({
-    label: "Thinking…",
-    doneLabel: "Thought for",
+    label: "Working…",
+    doneLabel: "Done in",
     steps: [],
     working: true,
     showTimer: true
@@ -3426,7 +3292,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
   try {
     const base = normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
-    if (!base) throw new Error("No valid tunnel URL set");
+    if (!base) throw new Error("No tunnel URL connected");
 
     const apiMessages = sess.messages.map((m, i) => ({
       role: m.role,
@@ -3436,8 +3302,6 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     const bodyPayload = {
       app_name: "default",
       model: meta.model?.key || "qwen3-1.7b",
-      effort: meta.effort || "High",
-      thinking: false,
       stream: true,
       max_new_tokens: 512,
       messages: apiMessages
@@ -3502,10 +3366,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
       role: "assistant",
       content: accumulatedReply || "(Empty response)",
       meta: `${finalElapsed.toFixed(1)}s`,
-      thought: {
-        elapsedSec: finalElapsed,
-        steps: thoughtSteps
-      }
+      thought: { elapsedSec: finalElapsed }
     });
     await persistSession(sess);
   } catch (err) {
@@ -3513,21 +3374,17 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     thought.settle(elapsed);
     const isAborted = err.name === "AbortError";
     const fallbackMsg = isAborted
-      ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Generation stopped.")
-      : `Connection interrupted (${err.message}). Paste your Colab tunnel URL and hold Deploy in the sidebar.`;
+      ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Stopped response.")
+      : `Couldn't reach the backend (${err.message}). Check your Colab tunnel URL in the sidebar and hold Deploy.`;
 
     sess.messages.push({
       role: "assistant",
       content: fallbackMsg,
-      thought: {
-        elapsedSec: elapsed,
-        steps: thoughtSteps
-      }
+      thought: { elapsedSec: elapsed }
     });
     await persistSession(sess);
   } finally {
-    const tNode = $("typingNode");
-    if (tNode) tNode.remove();
+    $("typingNode")?.remove();
     activeAbortController = null;
     appState.isGenerating = false;
     promptBarApi?.setBusy(false);
@@ -3553,11 +3410,9 @@ function bindEvents() {
   $("tunnelUrl")?.addEventListener("input", e => {
     clearTimeout(tunnelTimer);
     if (e.inputType === "insertFromPaste" || e.inputType === "insertFromDrop") {
-      // Pasted URL: link it to the backend right away.
       connectTunnel(e.target.value, { rewriteInput: true });
       return;
     }
-    // Typed URL: wait until the user pauses, then connect.
     tunnelTimer = setTimeout(() => connectTunnel(e.target.value), 700);
   });
 
@@ -3598,14 +3453,14 @@ function bindEvents() {
 
   if ($("loginBtn")) {
     $("loginBtn").onclick = async () => {
-      if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
+      if (!auth || !fbMod) return ($("authError").textContent = "Firebase config isn't set up yet.");
       try { await fbMod.signInWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
       catch (err) { $("authError").textContent = err.message; }
     };
   }
   if ($("signupBtn")) {
     $("signupBtn").onclick = async () => {
-      if (!auth || !fbMod) return ($("authError").textContent = "Add your Firebase config first.");
+      if (!auth || !fbMod) return ($("authError").textContent = "Firebase config isn't set up yet.");
       try { await fbMod.createUserWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
       catch (err) { $("authError").textContent = err.message; }
     };
@@ -3671,7 +3526,6 @@ function init() {
       pressScale: 0.95,
       mode: "auto",
       holdAfter: 300,
-      reactive: "simulated",
       onStart: () => startVoiceCapture(),
       onStop: ({ reason }) => stopVoiceCapture(reason)
     });
@@ -3720,7 +3574,6 @@ function init() {
 
   initFirebaseSafely();
 
-  // Re-verify a previously saved tunnel so the status pill is accurate on load.
   if (appState.deployedTunnelUrl) checkBackendHealth(appState.deployedTunnelUrl);
 }
 
