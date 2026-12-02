@@ -2954,49 +2954,85 @@ function fetchWithTimeout(url, ms = 5000) {
   return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(id));
 }
 
+/* Turns whatever the user pasted into a clean backend base URL, or "" if it
+   can't be a valid address. Adds https:// if missing, drops query/hash and
+   a trailing /chat or /health (the app appends those itself). */
+function normalizeTunnelUrl(raw) {
+  let v = String(raw ?? "").replace(/\s+/g, "");
+  if (!v) return "";
+  if (!/^https?:\/\//i.test(v)) v = `https://${v}`;
+  try {
+    const u = new URL(v);
+    const host = u.hostname;
+    if (host !== "localhost" && !host.includes(".")) return "";
+    const path = u.pathname.replace(/\/+$/, "").replace(/\/(chat|health)$/i, "");
+    return `${u.origin}${path}`;
+  } catch {
+    return "";
+  }
+}
+
+let healthSeq = 0;
+
+function setBackendStatus(online, text) {
+  $("statusDot")?.classList.toggle("offline", !online);
+  if ($("statusText")) $("statusText").textContent = text;
+}
+
 async function checkBackendHealth(explicitUrl = "") {
-  const base = (explicitUrl || appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
+  const seq = ++healthSeq;
+  const base = normalizeTunnelUrl(explicitUrl || appState.deployedTunnelUrl || $("tunnelUrl")?.value);
   if (!base) {
-    $("statusDot")?.classList.add("offline");
-    if ($("statusText")) $("statusText").textContent = "Offline";
+    setBackendStatus(false, "Offline");
     return false;
   }
+  setBackendStatus(false, "Connecting…");
   try {
     const res = await fetchWithTimeout(`${base}/health`, 5000);
+    if (seq !== healthSeq) return false;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    $("statusDot")?.classList.remove("offline");
-    if ($("statusText")) $("statusText").textContent = appState.thinkingMode ? "Thinking" : "Online";
+    setBackendStatus(true, appState.thinkingMode ? "Thinking" : "Online");
     return true;
   } catch (err) {
-    $("statusDot")?.classList.add("offline");
-    if ($("statusText")) {
-      $("statusText").textContent = err?.name === "AbortError" ? "Timed out" : "Offline";
-    }
+    if (seq !== healthSeq) return false;
+    setBackendStatus(false, err?.name === "AbortError" || err?.name === "TimeoutError" ? "Timed out" : "Offline");
     return false;
   }
 }
 
+/* Single entry point for linking a pasted/typed tunnel URL to the chat
+   engine: saves it, makes sendMessage() use it, and verifies /health. */
+async function connectTunnel(raw, { rewriteInput = false } = {}) {
+  const url = normalizeTunnelUrl(raw);
+  if (!url) {
+    healthSeq++;
+    appState.deployedTunnelUrl = "";
+    try { localStorage.removeItem(URL_KEY); } catch {}
+    setBackendStatus(false, "Offline");
+    return false;
+  }
+  const inputEl = $("tunnelUrl");
+  if (rewriteInput && inputEl) inputEl.value = url;
+  appState.deployedTunnelUrl = url;
+  try { localStorage.setItem(URL_KEY, url); } catch {}
+  window.dispatchEvent(new CustomEvent("tesseract:deploy-url", { detail: { url } }));
+  return await checkBackendHealth(url);
+}
+
 async function deployTunnelSignal() {
   const inputEl = $("tunnelUrl");
-  let rawUrl = (inputEl?.value || "").trim().replace(/\/+$/, "");
-  if (!rawUrl) {
+  const raw = (inputEl?.value || "").trim();
+  if (!raw) {
     inputEl?.focus();
     showNotice("Enter tunnel URL");
     return false;
   }
-  if (!/^https?:\/\//i.test(rawUrl)) {
-    rawUrl = `https://${rawUrl}`;
+  if (!normalizeTunnelUrl(raw)) {
+    inputEl?.focus();
+    showNotice("Invalid tunnel URL");
+    return false;
   }
-
-  inputEl.value = rawUrl;
-  localStorage.setItem(URL_KEY, rawUrl);
-  appState.deployedTunnelUrl = rawUrl;
-
-  window.dispatchEvent(
-    new CustomEvent("tesseract:deploy-url", { detail: { url: rawUrl } })
-  );
-
-  return await checkBackendHealth(rawUrl);
+  return await connectTunnel(raw, { rewriteInput: true });
 }
 
 function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
@@ -3381,8 +3417,8 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   let serverLatency = null;
 
   try {
-    const base = (appState.deployedTunnelUrl || $("tunnelUrl")?.value || "").trim().replace(/\/+$/, "");
-    if (!base) throw new Error("No tunnel URL deployed yet");
+    const base = normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
+    if (!base) throw new Error("No valid tunnel URL set");
 
     const apiMessages = sess.messages.map((m, i) => ({
       role: m.role,
@@ -3503,10 +3539,23 @@ function bindEvents() {
   if ($("fileInput")) $("fileInput").onchange = e => handleFileSelected(e.target.files?.[0]);
   if ($("removeFileBtn")) $("removeFileBtn").onclick = clearAttachedFile;
 
+  let tunnelTimer = 0;
   $("tunnelUrl")?.addEventListener("input", e => {
-    const val = e.target.value.trim();
-    appState.deployedTunnelUrl = val;
-    localStorage.setItem(URL_KEY, val);
+    clearTimeout(tunnelTimer);
+    if (e.inputType === "insertFromPaste" || e.inputType === "insertFromDrop") {
+      // Pasted URL: link it to the backend right away.
+      connectTunnel(e.target.value, { rewriteInput: true });
+      return;
+    }
+    // Typed URL: wait until the user pauses, then connect.
+    tunnelTimer = setTimeout(() => connectTunnel(e.target.value), 700);
+  });
+
+  $("tunnelUrl")?.addEventListener("change", e => {
+    clearTimeout(tunnelTimer);
+    const url = normalizeTunnelUrl(e.target.value);
+    if (url && url !== appState.deployedTunnelUrl) connectTunnel(url, { rewriteInput: true });
+    else if (url) e.target.value = url;
   });
 
   $("tunnelUrl")?.addEventListener("keydown", e => {
@@ -3580,7 +3629,7 @@ window.tesseractUI = {
 function init() {
   const tunnelEl = $("tunnelUrl");
   if (tunnelEl) {
-    const savedUrl = (localStorage.getItem(URL_KEY) || "").trim().replace(/\/+$/, "");
+    const savedUrl = normalizeTunnelUrl(localStorage.getItem(URL_KEY));
     if (savedUrl) {
       tunnelEl.value = savedUrl;
       appState.deployedTunnelUrl = savedUrl;
@@ -3674,6 +3723,9 @@ function init() {
   }
 
   initFirebaseSafely();
+
+  // Re-verify a previously saved tunnel so the status pill is accurate on load.
+  if (appState.deployedTunnelUrl) checkBackendHealth(appState.deployedTunnelUrl);
 }
 
 init();
