@@ -2345,11 +2345,6 @@ const PB_COMMANDS = [
   { key: "explain", name: "/explain", description: "A plain-language walkthrough" },
   { key: "tasks", name: "/tasks", description: "Turn this into a to-do list" }
 ];
-const PB_MODELS = [
-  { key: "qwen3-1.7b", name: "Qwen3 1.7B", tag: "Colab T4" },
-  { key: "qwen3-0.6b", name: "Qwen3 0.6B", tag: "Fast" }
-];
-
 function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   if (!mountEl) return null;
   mountEl.innerHTML = `
@@ -2359,10 +2354,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
         <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ sources, / commands)" aria-label="Prompt"></textarea>
         <div class="prompt-bar__bar">
           <button type="button" class="prompt-bar__tool" id="pbPlusBtn" aria-label="Add files and sources" title="Sources & Files">+</button>
-          <button type="button" class="prompt-bar__pick" id="pbModelBtn" aria-label="Choose model">
-            <span id="pbModelLabel">Qwen3 1.7B</span>
-            <span style="font-size:10px;">▾</span>
-          </button>
           <span class="prompt-bar__spacer"></span>
           <span class="prompt-bar__voice" id="pbVoiceMount"></span>
           <button type="button" class="prompt-bar__send" id="pbSendBtn" disabled aria-label="Send">
@@ -2380,15 +2371,12 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   const pbField = mountEl.querySelector("#pbField");
   const pbInput = mountEl.querySelector("#pbInput");
   const pbPlusBtn = mountEl.querySelector("#pbPlusBtn");
-  const pbModelBtn = mountEl.querySelector("#pbModelBtn");
-  const pbModelLabel = mountEl.querySelector("#pbModelLabel");
   const pbSendBtn = mountEl.querySelector("#pbSendBtn");
   const pbGlyphPath = mountEl.querySelector("#pbGlyphPath");
 
   let menuKind = null;
-  let modelIdx = 0;
   let activeIdx = 0;
-  const lastIndexByKind = { at: 0, slash: 0, model: 0 };
+  const lastIndexByKind = { at: 0, slash: 0 };
   let busy = false;
   let hasAttachment = false;
   let listening = false;
@@ -2411,7 +2399,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     pbMenu.style.display = "none";
     pbMenu.innerHTML = "";
     pbPlusBtn.removeAttribute("data-on");
-    pbModelBtn.removeAttribute("data-on");
   };
 
   const parseToken = text => {
@@ -2437,31 +2424,24 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     pbMenu.style.display = "block";
     pbMenu.setAttribute("data-kind", kind);
     pbPlusBtn.toggleAttribute("data-on", kind === "at");
-    pbModelBtn.toggleAttribute("data-on", kind === "model");
 
     const items = kind === "at"
       ? PB_SOURCES.filter(s => s.name.toLowerCase().includes(queryStr))
-      : kind === "slash"
-        ? PB_COMMANDS.filter(c => c.name.replace(/^\//, "").toLowerCase().startsWith(queryStr))
-        : PB_MODELS;
+      : PB_COMMANDS.filter(c => c.name.replace(/^\//, "").toLowerCase().startsWith(queryStr));
 
     if (!items.length) {
       pbMenu.innerHTML = `<div class="prompt-bar__empty">No matches for “${escapeHtml(queryStr)}”</div>`;
       return;
     }
 
-    const startIdx = kind === "model" ? modelIdx : Math.min(lastIndexByKind[kind] ?? 0, items.length - 1);
+    const startIdx = Math.min(lastIndexByKind[kind] ?? 0, items.length - 1);
 
     pbMenu.innerHTML = `
       <div class="prompt-bar__glide-indicator" aria-hidden="true"></div>
       ${items.map((row, idx) => `
         <button type="button" class="prompt-bar__row" role="option" data-idx="${idx}" data-active="${idx === startIdx}">
           <span class="prompt-bar__row-name">${escapeHtml(row.name)}</span>
-          ${kind === "model"
-            ? `<span class="prompt-bar__row-tag">${escapeHtml(row.tag)}</span><span class="prompt-bar__row-check" ${idx === modelIdx ? "data-on" : ""}>✓</span>`
-            : row.description
-              ? `<span class="prompt-bar__row-tag">${escapeHtml(row.description)}</span>`
-              : ""}
+          ${row.description ? `<span class="prompt-bar__row-tag">${escapeHtml(row.description)}</span>` : ""}
         </button>
       `).join("")}
     `;
@@ -2474,22 +2454,15 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
         const chosen = items[idx];
         const tok = parseToken(pbInput.value);
         const head = tok ? pbInput.value.slice(0, tok.start) : pbInput.value;
-        if (kind === "model") {
-          modelIdx = idx;
-          lastIndexByKind.model = idx;
-          pbModelLabel.textContent = chosen.name;
-          closeMenu();
-        } else if (chosen.attach) {
-          lastIndexByKind[kind] = idx;
+        lastIndexByKind[kind] = idx;
+        if (chosen.attach) {
           pbInput.value = head;
           closeMenu();
           onAttach?.();
         } else if (kind === "at") {
-          lastIndexByKind[kind] = idx;
           pbInput.value = `${head}${chosen.prefix || `@${chosen.name} `}`;
           closeMenu();
         } else {
-          lastIndexByKind[kind] = idx;
           pbInput.value = `${head}${chosen.name} `;
           closeMenu();
         }
@@ -2512,7 +2485,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     }
     const text = pbInput.value.trim();
     if (!text && !hasAttachment) return;
-    onSend?.(text, { model: PB_MODELS[modelIdx] });
+    onSend?.(text, { model: { key: "moondream2", name: "Moondream2" } });
     pbInput.value = "";
     autoResizeInput();
     dismissed = false;
@@ -2558,14 +2531,13 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   });
 
   pbPlusBtn.addEventListener("click", () => (menuKind === "at" ? closeMenu() : renderMenu("at", "")));
-  pbModelBtn.addEventListener("click", () => (menuKind === "model" ? closeMenu() : renderMenu("model", "")));
   pbSendBtn.addEventListener("click", triggerSend);
   pbField.addEventListener("click", e => { if (e.target === pbField) pbInput.focus(); });
   document.addEventListener("pointerdown", e => { if (!pbRoot.contains(e.target)) closeMenu(); });
 
   return {
     getCurrentMeta() {
-      return { model: PB_MODELS[modelIdx] };
+      return { model: { key: "moondream2", name: "Moondream2" } };
     },
     setBusy(val) { busy = !!val; updateSendState(); },
     setHasAttachment(val) { hasAttachment = !!val; updateSendState(); },
@@ -2632,7 +2604,7 @@ async function handleFileSelected(file) {
       }
       if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "none";
       if ($("attachmentName")) $("attachmentName").textContent = file.name;
-      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Preview only (text model)`;
+      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Vision ready (Moondream2)`;
     } else if (isPdf) {
       const rawText = await file.text();
       const extracted = rawText.replace(/[^\x20-\x7E\n\r]/g, " ").replace(/\s+/g, " ").trim();
@@ -3286,7 +3258,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
   if (!payloadOverride && file) {
     if (file.kind === "image") {
-      payloadContent = `${userPrompt}\n\n[Note: the user attached an image named "${file.name}" (${formatBytes(file.size)}), but you cannot view images. Tell the user you only process text and ask them to paste text or describe what is in the image.]`;
+      payloadContent = userPrompt;
     } else if (file.kind === "pdf") {
       payloadContent = file.content
         ? `${userPrompt}\n\n--- Attached PDF Text: ${file.name} ---\n\`\`\`\n${file.content}\n\`\`\``
@@ -3352,7 +3324,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
     const bodyPayload = {
       app_name: "default",
-      model: meta.model?.key || "qwen3-1.7b",
+      model: "moondream2",
       stream: true,
       max_new_tokens: 512,
       messages: apiMessages

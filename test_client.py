@@ -11,7 +11,7 @@ def main():
 
     payload = {
         "app_name": "code-helper",
-        "model": "qwen3-1.7b",
+        "model": "moondream2",
         "max_new_tokens": 180,
         "messages": [
             {
@@ -34,7 +34,6 @@ def main():
     print("\nRESPONSE:", res.get("reply", ""))
     print(
         f"Model: {res.get('model', 'unknown')} | "
-        f"Tokens: {res.get('tokens_generated', 0)} | "
         f"Latency: {res.get('latency_sec', '?')}s"
     )
 

@@ -1,62 +1,26 @@
+import base64
+import io
 import os
 import re
+import shutil
 import subprocess
-import sys
 import threading
 import time
+from typing import List, Optional
 
-# Remove mismatched torchaudio and install API/model packages without replacing Colab's torch
-subprocess.run(
-    [sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchaudio"],
-    check=False,
-)
-subprocess.run(
-    [
-        sys.executable, "-m", "pip", "install", "-q", "-U",
-        "fastapi", "uvicorn", "nest_asyncio", "pydantic",
-        "transformers>=4.51.0", "accelerate",
-    ],
-    check=True,
-)
-
-import nest_asyncio
 import torch
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image
 from pydantic import BaseModel, Field
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM
 
-nest_asyncio.apply()
+MODEL_ID = "vikhyatk/moondream2"
+MODEL_REVISION = "2025-06-21"
+PORT = int(os.environ.get("PORT", "8000"))
 
-MODEL_IDS = {
-    "qwen3-1.7b": "Qwen/Qwen3-1.7B",
-    "qwen3-0.6b": "Qwen/Qwen3-0.6B",
-}
-DEFAULT_MODEL_KEY = "qwen3-1.7b"
-
-use_cuda = torch.cuda.is_available()
-model_dtype = torch.float16 if use_cuda else torch.float32
-
-MODELS = {}
-for key, hf_id in MODEL_IDS.items():
-    print(f"Loading {hf_id} on {'cuda' if use_cuda else 'cpu'}...")
-    tok = AutoTokenizer.from_pretrained(hf_id)
-    mdl = AutoModelForCausalLM.from_pretrained(
-        hf_id,
-        dtype=model_dtype,
-        device_map="auto" if use_cuda else None,
-    )
-    mdl.eval()
-    MODELS[key] = (tok, mdl)
-print("Models ready.")
-
-app = FastAPI(
-    title="TESSERACT Core AI Service",
-    description="Inference server for TESSERACT web and CLI clients",
-    version="0.2.0",
-)
-
+app = FastAPI(title="TESSERACT Moondream2 Backend", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -65,36 +29,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-SYSTEM_PROMPTS = {
-    "study-assistant": (
-        "You are TESSERACT in Study Mode. Explain concepts clearly in plain language "
-        "with short steps or concrete examples."
-    ),
-    "code-helper": (
-        "You are TESSERACT in Code Mode. Point out bugs directly, write clean code, "
-        "and keep explanations concise."
-    ),
-    "game-ai": (
-        "You are TESSERACT in Game Mode. Keep replies punchy and stay on topic."
-    ),
-    "default": (
-        "You are TESSERACT, a practical and concise AI assistant."
-    ),
-}
-
-THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
-FALLBACK_REPLY = "Couldn't produce an answer for that prompt. Try rephrasing or shortening it."
-
-
-def clean_reply(text: str) -> str:
-    cleaned = THINK_BLOCK.sub("", text)
-    if "<think>" in cleaned:
-        cleaned = cleaned.split("<think>")[0]
-    elif "</think>" in cleaned:
-        cleaned = cleaned.split("</think>")[-1]
-    cleaned = cleaned.strip()
-    return cleaned or FALLBACK_REPLY
-
 
 class ChatMessage(BaseModel):
     role: str
@@ -102,132 +36,146 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    messages: list[ChatMessage]
-    app_name: str = Field(default="default")
-    model: str = Field(default=DEFAULT_MODEL_KEY)
-    max_new_tokens: int = Field(default=512, ge=16, le=1024)
+    app_name: str = "default"
+    model: Optional[str] = "moondream2"
+    messages: List[ChatMessage]
+    image_base64: Optional[str] = None
+    image_name: Optional[str] = None
+    max_new_tokens: int = Field(default=384, ge=32, le=1024)
+    stream: bool = False
 
 
 class ChatResponse(BaseModel):
     reply: str
     model: str
-    app_name: str
-    tokens_generated: int
     latency_sec: float
 
 
+def load_moondream():
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    print(f"Loading {MODEL_ID} ({MODEL_REVISION}) on {device} ({dtype})...")
+    model = AutoModelForCausalLM.from_pretrained(
+        MODEL_ID,
+        revision=MODEL_REVISION,
+        trust_remote_code=True,
+        torch_dtype=dtype,
+    ).to(device)
+    model.eval()
+    print("Moondream2 ready.")
+    return model
+
+
+MODEL = load_moondream()
+BLANK_IMAGE = Image.new("RGB", (64, 64), color=(12, 22, 42))
+
+
+def decode_image(image_base64: Optional[str]) -> Image.Image:
+    if not image_base64:
+        return BLANK_IMAGE
+    raw = re.sub(r"^data:image/[^;]+;base64,", "", image_base64.strip())
+    img_bytes = base64.b64decode(raw)
+    return Image.open(io.BytesIO(img_bytes)).convert("RGB")
+
+
+def build_prompt(messages: List[ChatMessage], has_image: bool) -> str:
+    cleaned = [
+        {"role": m.role.strip().lower(), "content": (m.content or "").strip()}
+        for m in messages
+        if (m.content or "").strip()
+    ]
+    if not cleaned:
+        return "Describe this image in clear detail." if has_image else "Hello."
+
+    latest_user = cleaned[-1]["content"]
+    prior = cleaned[:-1][-4:]
+    if not prior:
+        return latest_user
+
+    history_lines = []
+    for item in prior:
+        speaker = "User" if item["role"] == "user" else "Assistant"
+        history_lines.append(f"{speaker}: {item['content']}")
+    history_block = "\n".join(history_lines)
+    return f"Previous context:\n{history_block}\n\nCurrent request: {latest_user}"
+
+
 @app.get("/health")
-def health_check():
+def health():
     return {
-        "status": "online",
-        "service": "TESSERACT",
-        "models": list(MODEL_IDS.keys()),
-        "device": "cuda" if use_cuda else "cpu",
+        "status": "ok",
+        "model": MODEL_ID,
+        "revision": MODEL_REVISION,
+        "vision": True,
+        "cuda": torch.cuda.is_available(),
     }
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat_endpoint(req: ChatRequest):
-    started = time.time()
-    model_key = req.model if req.model in MODELS else DEFAULT_MODEL_KEY
-    tokenizer, model = MODELS[model_key]
+def chat(req: ChatRequest):
+    t0 = time.perf_counter()
+    has_image = bool(req.image_base64)
+    image = decode_image(req.image_base64)
+    prompt = build_prompt(req.messages, has_image)
 
-    system_prompt = SYSTEM_PROMPTS.get(req.app_name, SYSTEM_PROMPTS["default"])
-    conversation = [{"role": "system", "content": system_prompt}] + [
-        {"role": m.role, "content": m.content} for m in req.messages
-    ]
+    with torch.inference_mode():
+        result = MODEL.query(image, prompt)
 
-    try:
-        prompt_text = tokenizer.apply_chat_template(
-            conversation,
-            tokenize=False,
-            add_generation_prompt=True,
-            enable_thinking=False,
-        )
-    except TypeError:
-        prompt_text = tokenizer.apply_chat_template(
-            conversation,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
+    reply = ""
+    if isinstance(result, dict):
+        reply = str(result.get("answer", "")).strip()
+    else:
+        reply = str(result).strip()
 
-    inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
-    prompt_len = inputs["input_ids"].shape[1]
-
-    with torch.no_grad():
-        outputs = model.generate(
-            **inputs,
-            max_new_tokens=req.max_new_tokens,
-            do_sample=True,
-            temperature=0.7,
-            top_p=0.9,
-            pad_token_id=tokenizer.eos_token_id,
-        )
-
-    generated_ids = outputs[0][prompt_len:]
-    raw_reply = tokenizer.decode(generated_ids, skip_special_tokens=True)
-    reply_text = clean_reply(raw_reply)
-    latency = round(time.time() - started, 2)
-
+    elapsed = round(time.perf_counter() - t0, 2)
     return ChatResponse(
-        reply=reply_text,
-        model=MODEL_IDS[model_key],
-        app_name=req.app_name,
-        tokens_generated=int(len(generated_ids)),
-        latency_sec=latency,
+        reply=reply or "(No response generated)",
+        model=MODEL_ID,
+        latency_sec=elapsed,
     )
 
 
-def run_server():
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")
-
-
-if "tesseract_server_thread" not in globals() or not tesseract_server_thread.is_alive():
-    tesseract_server_thread = threading.Thread(target=run_server, daemon=True)
-    tesseract_server_thread.start()
-    time.sleep(1.5)
-
-if not os.path.exists("/usr/local/bin/cloudflared"):
+def ensure_cloudflared() -> str:
+    existing = shutil.which("cloudflared")
+    if existing:
+        return existing
+    local_bin = "/usr/local/bin/cloudflared"
+    if os.path.exists(local_bin):
+        return local_bin
+    print("Installing cloudflared...")
     subprocess.run(
         [
-            "wget", "-q",
+            "wget",
+            "-q",
             "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
-            "-O", "/usr/local/bin/cloudflared",
+            "-O",
+            local_bin,
         ],
         check=True,
     )
-    os.chmod("/usr/local/bin/cloudflared", 0o755)
+    os.chmod(local_bin, 0o755)
+    return local_bin
 
-subprocess.run(["pkill", "-f", "cloudflared"], check=False)
-time.sleep(0.5)
 
-log_path = "/tmp/cloudflared.log"
-if os.path.exists(log_path):
-    os.remove(log_path)
-
-log_file = open(log_path, "w")
-subprocess.Popen(
-    ["cloudflared", "tunnel", "--url", "http://127.0.0.1:8000", "--no-autoupdate"],
-    stdout=log_file,
-    stderr=subprocess.STDOUT,
-)
-
-public_url = None
-for _ in range(60):
-    time.sleep(0.5)
-    if os.path.exists(log_path):
-        with open(log_path, "r") as f:
-            logs = f.read()
-        match = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", logs)
+def start_tunnel(port: int):
+    bin_path = ensure_cloudflared()
+    proc = subprocess.Popen(
+        [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    url_pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+    for line in proc.stdout:
+        match = url_pattern.search(line)
         if match:
-            public_url = match.group(0)
-            break
+            print("\n" + "=" * 60)
+            print("TESSERACT MOONDREAM2 TUNNEL URL:")
+            print(match.group(0))
+            print("=" * 60 + "\n", flush=True)
 
-if public_url:
-    print("TESSERACT Server: Online on port 8000")
-    print("TESSERACT Public URL:", public_url)
-else:
-    print("Tunnel failed to generate URL. Raw cloudflared logs:")
-    if os.path.exists(log_path):
-        with open(log_path, "r") as f:
-            print(f.read())
+
+if __name__ == "__main__":
+    threading.Thread(target=start_tunnel, args=(PORT,), daemon=True).start()
+    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
