@@ -1,39 +1,54 @@
 # TESSERACT
 
-A lightweight, self-hosted web chat interface connected to `vikhyatk/moondream2` running on a Google Colab GPU.
+A self-hosted chat interface backed by `HuggingFaceTB/SmolVLM2-2.2B-Instruct` (vision) and a small text model for plain questions, running on a Google Colab GPU behind a Cloudflare tunnel.
 
-## Why I Built This
+## What it is
 
-I wanted a clean chat UI I actually control that talks to a fast, vision-capable open-source model on a Colab T4 GPU instead of relying on a closed hosted chat box or a slow text-only setup. The frontend stays dependency-free in plain HTML, CSS, and JavaScript, while multimodal inference runs in Colab and exposes a Cloudflare quick tunnel URL.
+- **`index.html` / `app.js` / `styles.css`** — a single-page chat UI. No build step, no framework, no bundler.
+- **`fonts/`** — self-hosted Figtree, Instrument Serif and JetBrains Mono, so the page needs no font CDN.
+- **`vendor/`** — pdf.js and mammoth, used in the browser to read PDF and DOCX attachments. Nothing is uploaded for extraction; only the excerpts are sent.
+- **`colab_server.py`** — one file you paste into a Colab cell. Installs what's missing, loads the models, serves FastAPI on port `8000`, and opens a quick tunnel that prints a public URL.
+- **`test_server_units.py`** — unit tests for the pure backend helpers.
+- **`tesseract_client.py` / `cli_chat.py` / `test_client.py`** — small Python clients for the same API.
 
-## Project Structure
+## Run it
 
-- **Web UI (`index.html`, `styles.css`, `app.js`, `logo.png`, `logo-mark.png`)** — Adaptive single-page chat app with local thread history, optional Firebase cloud sync, file and vision-ready image attachments, browser voice dictation, keyless web search grounding, and a WebGL2 metallic paint hero logo.
-- **Legal Pages (`privacy.html`, `terms.html`, `legal.css`)** — Standalone privacy policy and terms pages linked from the sidebar and sync modal.
-- **Colab Backend (`colab_server.py`)** — FastAPI inference server running `vikhyatk/moondream2` on port `8000` with image (`image_base64`) and text support, paired with a Cloudflare quick tunnel for HTTPS access from the browser.
-- **Python CLI & Test Scripts (`tesseract_client.py`, `cli_chat.py`, `test_client.py`)** — Lightweight terminal client and health/chat verification scripts using Python's standard library.
+1. Open Colab, choose a **T4 GPU** runtime, and run `colab_server.py` in one cell.
+2. Copy the `https://….trycloudflare.com` URL it prints.
+3. Serve this folder (for example `python -m http.server 8080`) and open it, or host the static files anywhere.
+4. Paste the URL into **Colab tunnel URL** in the sidebar and press **Connect**.
 
-## Manual Setup & Usage
+Re-running the cell is safe: an existing server on the port is reused instead of loading a second copy of the model.
 
-### 1. Start the Colab Backend
-1. Open a Google Colab notebook with a GPU runtime (T4 works well).
-2. Run `colab_server.py` and wait for the printed `https://*.trycloudflare.com` URL.
+### Optional Colab settings
 
-### 2. Run the Web UI Locally
-1. Start a local static server in the project folder:
-   ```bash
-   python -m http.server 8080
-   ```
-2. Open `http://localhost:8080` in your browser.
-3. Paste your Cloudflare tunnel URL into **Colab Tunnel URL** and click **Connect** until the top status pill switches to **Online**.
-4. Type `@` and pick **Web search** (it inserts `@web `) to ground the next reply in live results from the backend's `/search` route.
+| Variable | Effect |
+| --- | --- |
+| `TESSERACT_TOKEN` | Requires `X-TESSERACT-Token` on `/chat` and `/search`. Paste the same value into the sidebar's **Access token** field. |
+| `TESSERACT_TEXT_MODEL` | Text model id (default `Qwen/Qwen2.5-3B-Instruct`). Set to `""` to answer text with the vision model only. |
+| `TESSERACT_FAKE_MODEL=1` | Skip the GPU and return canned text, for UI testing. |
+| `PORT` | Server port, default `8000`. |
 
-### 3. Host on GitHub Pages or Vercel
-1. Deploy or host the static frontend files over HTTPS.
-2. Open the deployed URL and paste an `https://` tunnel URL in the sidebar (browsers block plain `http://` requests from HTTPS pages).
+## Behaviour
 
-## Recent Changes
+- **Web search is automatic.** Questions that look time-sensitive or factual get a search before the answer; the sources appear as chips under the reply. There is no command to type.
+- **Answers stream** and are formatted as prose paragraphs, with lists only where the model actually used them.
+- **Attachments stay** on the composer so follow-up questions keep the photo or document in context until you remove it with ×.
+- **Photos are downscaled** to 1024px in the browser before upload; PDF, DOCX and text files are read in the browser and only relevant excerpts are sent.
+- **Typing `@`** offers Photo and Documents, and `/` offers quick commands such as `/summarize`.
+- **Dictation** uses the browser's speech recognition and writes words into the composer as you speak. Chrome and Edge support it; Firefox does not.
+- **Appearance**: dark or light from the topbar switch or the collapsible sidebar panel, plus six accent colours (ice, violet, ember, mint, rose, sand), all remembered locally.
 
-- Switched the backend and frontend from text-only `Qwen3` models to `vikhyatk/moondream2` with image attachment support.
-- Updated the composer popup with a `GlideSelect`-style menu and removed unused model picker and effort/thinking controls.
-- Preserved `localStorage` thread persistence when Firebase credentials are not configured.
+## Tests
+
+```bash
+python -m unittest test_server_units -v
+```
+
+They run without a GPU, torch, or a model, and cover search parsing, the search heuristic, prompt budgeting, image placement and the grounding block.
+
+## History
+
+- Replaced `moondream2` with SmolVLM2-2.2B-Instruct and added a separate text model for non-image turns.
+- Added streaming answers, automatic source chips, an optional access token, and prompt budgeting.
+- Moved to a softer neutral design with a floating sidebar, suggestion cards and self-hosted fonts; added six accent themes and live dictation.

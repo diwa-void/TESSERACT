@@ -1,18 +1,28 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#030812" />
+    <meta name="theme-color" content="#0c0d10" />
   <title>Terms &amp; Conditions &middot; TESSERACT</title>
-  <link rel="icon" type="image/png" href="./logo-mark.png" />
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("tesseract_theme"); } catch (e) {}
+      if (t !== "light" && t !== "dark") {
+        t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      }
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
   <link rel="stylesheet" href="./legal.css" />
 </head>
 <body>
   <div class="legal-wrap">
     <div class="legal-top">
       <a class="legal-brand" href="./index.html">
-        <img src="./logo-mark.png" alt="" />
+        <img src="./logo.png" alt="" />
         <span>TESSERACT</span>
       </a>
       <a class="legal-back" href="./index.html">&larr; Back to chat</a>
@@ -20,7 +30,7 @@
 
     <main class="legal-card">
       <h1>Terms &amp; Conditions</h1>
-      <p class="legal-meta">Effective December 2, 2026</p>
+      <p class="legal-meta">Effective December 3, 2026</p>
 
       <p>By using TESSERACT, you agree to these terms. If you do not agree, do not use the application.</p>
 
@@ -38,7 +48,7 @@
       <p>Do not use TESSERACT for unlawful activity, malware creation, unauthorized system attacks, harassment, or harmful or abusive content.</p>
 
       <h2>4. Model output</h2>
-      <p>AI responses can contain mistakes, inaccuracies, or incomplete details. Verify important outputs—especially code, academic work, or technical decisions—before relying on them.</p>
+      <p>AI responses can contain mistakes, inaccuracies, or incomplete details. Verify important outputs—especially code, academic work, or technical decisions—before relying on them. Web search results and the pages they link to come from third parties and can be wrong or out of date.</p>
 
       <h2>5. Availability &amp; warranty</h2>
       <p>TESSERACT is provided &ldquo;as is&rdquo; without warranties of uptime, accuracy, or fitness for a particular purpose. Availability depends on your browser, network, tunnel, and backend runtime.</p>

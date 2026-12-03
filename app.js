@@ -1,6 +1,4 @@
-/* ============================================================
-   TESSERACT FRONTEND - STATE, UI WIDGETS & CHAT ENGINE
-   ============================================================ */
+// TESSERACT frontend: state, UI widgets and the chat engine.
 const FIREBASE_CONFIG = {
   apiKey: "YOUR_API_KEY",
   authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
@@ -18,14 +16,25 @@ let fbMod = null;
 
 const STORAGE_KEY = "tesseract_ui_v3_sessions";
 const URL_KEY = "tesseract_ui_v3_tunnel";
-const MAX_FILE_CHARS = 12000;
+const TOKEN_KEY = "tesseract_ui_v3_token";
+const ACCENT_KEY = "tesseract_accent";
+const ACCENTS = ["ice", "violet", "ember", "mint", "rose", "sand"];
 const IMAGE_EXTS = /\.(png|jpe?g|webp)$/i;
 const PDF_EXT = /\.pdf$/i;
 
 const clampNum = (val, min, max) => Math.min(max, Math.max(min, val));
 const $ = id => document.getElementById(id);
 
-function showNotice(message) {
+function getAccessToken() {
+  try { return (localStorage.getItem(TOKEN_KEY) || "").trim(); } catch { return ""; }
+}
+
+function requestHeaders(extra = {}) {
+  const token = getAccessToken();
+  return token ? { ...extra, "X-TESSERACT-Token": token } : { ...extra };
+}
+
+function showNotice(message, ms = 3200) {
   if (!message) return;
   const statusEl = $("statusText");
   if (!statusEl) return;
@@ -36,7 +45,7 @@ function showNotice(message) {
     if ($("statusText") && $("statusText").textContent === message) {
       $("statusText").textContent = prev;
     }
-  }, 3200);
+  }, ms);
 }
 
 function escapeHtml(str) {
@@ -51,8 +60,18 @@ function formatText(raw) {
   let safe = escapeHtml(String(raw ?? ""));
   const codeBlocks = [];
 
+  const codeLangs = [];
   safe = safe.replace(/```([\s\S]*?)```/g, (_, code) => {
     const idx = codeBlocks.length;
+    let lang = "";
+    const m = code.match(/^[ \t]*([A-Za-z][\w+#.-]*)[ \t]*\n/);
+    if (m) {
+      lang = m[1];
+      code = code.slice(m[0].length);
+    } else {
+      code = code.replace(/^[ \t]*\n/, "");
+    }
+    codeLangs.push(lang);
     codeBlocks.push(code.replace(/^\n+|\n+$/g, ""));
     return `@@CODEBLOCK_${idx}@@`;
   });
@@ -60,30 +79,23 @@ function formatText(raw) {
   safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
   safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   safe = safe.replace(/\n/g, "<br>");
+  safe = safe.replace(/(?:<br>)+(@@CODEBLOCK_\d+@@)/g, "$1").replace(/(@@CODEBLOCK_\d+@@)(?:<br>)+/g, "$1");
 
   safe = safe.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idxStr) => {
     const idx = Number(idxStr);
     const codeContent = codeBlocks[idx] ?? "";
     return `
       <div class="code-block-wrap" data-code-idx="${idx}">
-        <button type="button" class="btn-copy-code" data-copy-btn>Copy</button>
+        <div class="code-block-head">
+          <span class="code-lang">${codeLangs[idx] || "code"}</span>
+          <button type="button" class="btn-copy-code" data-copy-btn>Copy</button>
+        </div>
         <pre><code>${codeContent}</code></pre>
       </div>
     `;
   });
 
   return { html: safe, rawCodeBlocks: codeBlocks };
-}
-
-// Qwen3 occasionally emits <think> blocks even when disabled; strip them cleanly.
-function stripThinkBlock(text) {
-  const raw = String(text ?? "");
-  if (!/<\/?think>/i.test(raw)) return raw;
-  let out = raw.replace(/<think>[\s\S]*?<\/think>/gi, "");
-  if (/<think>/i.test(out)) out = out.split(/<think>/i)[0];
-  else if (/<\/think>/i.test(out)) out = out.split(/<\/think>/i).pop();
-  out = out.trim();
-  return out || "Couldn't get a clean response back. Try sending that again.";
 }
 
 function attachCopyHandlers(container, rawCodeBlocks = []) {
@@ -138,21 +150,22 @@ const appState = {
   sessions: [],
   currentId: null,
   isGenerating: false,
-  attachedFile: null,
+  pendingDocs: [],
+  pendingImage: null,
   voiceActive: false,
-  deployedTunnelUrl: ""
+  deployedTunnelUrl: "",
+  serverModel: "",
+  tokenRequired: false
 };
 
 let promptBarApi = null;
-let voicePillApi = null;
 let voiceTranscript = "";
+let voiceBase = "";
 let voiceDiscard = false;
 let recognitionInstance = null;
 let activeAbortController = null;
 
-/* ============================================================
-   2. METALLIC PAINT HERO LOGO
-   ============================================================ */
+// Metallic paint hero logo
 const MP_WORKING_SIZE = 512;
 const MP_MAX_SIDE = 2048;
 const MP_MAX_PIXELS = 2560 * 1600 * 2;
@@ -938,534 +951,74 @@ function mountMetallicPaint(container, opts = {}) {
   };
 }
 
-/* ============================================================
-   3. VOICE PILL (TAP TO TOGGLE, HOLD TO TALK, SLIDE LEFT = CANCEL)
-   ============================================================ */
-const VP_MIC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>`;
-const VP_STOP = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>`;
-const VP_BARS = 12;
+// Status line (plain elapsed timer)
+const fmtElapsed = sec => (sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${(sec % 60).toFixed(1)}s`);
 
-function vpSimulatedEnergy(t) {
-  const phrase = clampNum((0.6 * Math.sin(t * 2.7) + 0.5 * Math.sin(t * 1.53 + 1.2) + 0.8) / 0.5, 0, 1);
-  const s = phrase * phrase * (3 - 2 * phrase);
-  return clampNum(
-    s * (0.35 + 0.65 * Math.max(0, Math.sin(t * 17 + 1.6 * Math.sin(t * 5.3)))) * (0.85 + 0.4 * Math.sin(t * 3.7 + 0.7)),
-    0,
-    1
-  );
-}
-
-function mountVoicePill(container, opts = {}) {
-  if (!container) return null;
-  const o = {
-    accentColor: "#f5f5f5",
-    iconColor: "#a1a1aa",
-    background: "#27272a",
-    size: 28,
-    shape: "pill",
-    reach: 8,
-    showTime: true,
-    waveform: true,
-    slideToCancel: true,
-    cancelDistance: 64,
-    attack: 40,
-    release: 240,
-    sensitivity: 1,
-    floor: 0.1,
-    openDuration: 200,
-    pressScale: 0.95,
-    mode: "auto",
-    holdAfter: 300,
-    onStart: null,
-    onStop: null,
-    ...opts
-  };
-
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "voice-pill";
-  btn.dataset.shape = o.shape;
-  btn.setAttribute("aria-label", "Start voice input");
-  btn.setAttribute("aria-pressed", "false");
-  btn.style.setProperty("--vp-bg", o.background);
-  btn.style.setProperty("--vp-accent", o.accentColor);
-  btn.style.setProperty("--vp-icon", o.iconColor);
-  btn.style.setProperty("--vp-size", `${o.size}px`);
-  btn.style.setProperty("--vp-open", `${o.openDuration}ms`);
-  btn.style.setProperty("--vp-reach", `${o.reach}px`);
-  btn.style.setProperty("--vp-press", String(o.pressScale));
-
-  btn.innerHTML = `
-    <span class="voice-pill__icon" aria-hidden="true">
-      <span class="voice-pill__mic">${VP_MIC}</span>
-      <span class="voice-pill__stop">${VP_STOP}</span>
-    </span>
-    <span class="voice-pill__body" aria-hidden="true">
-      ${o.waveform ? `<span class="voice-pill__wave">${"<i></i>".repeat(VP_BARS)}</span>` : ""}
-      ${o.showTime ? `<span class="voice-pill__time">0:00</span>` : ""}
-      <span class="voice-pill__hint"></span>
-    </span>
-    <span class="voice-pill__sr" role="status"></span>
-  `;
-  container.appendChild(btn);
-
-  const bars = [...btn.querySelectorAll(".voice-pill__wave i")];
-  const timeEl = btn.querySelector(".voice-pill__time");
-  const hintEl = btn.querySelector(".voice-pill__hint");
-  const srEl = btn.querySelector(".voice-pill__sr");
-
-  let active = false;
-  let mode = null;
-  let startedAt = 0;
-  let raf = 0;
-  let last = 0;
-  let simT = 0;
-  let level = 0;
-  let pointerId = null;
-  let downX = 0;
-  let cancelArmed = false;
-
-  const fmtTime = ms => {
-    const s = Math.floor(ms / 1000);
-    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-  };
-
-  const updateHint = () => {
-    if (!hintEl) return;
-    if (mode === "toggle") hintEl.textContent = "Tap to stop";
-    else if (cancelArmed) hintEl.textContent = "Release to cancel";
-    else hintEl.textContent = o.slideToCancel ? "‹ Slide to cancel" : "Release to send";
-  };
-
-  const setMode = m => {
-    mode = m;
-    if (m) btn.dataset.mode = m;
-    else btn.removeAttribute("data-mode");
-    updateHint();
-  };
-
-  const paintBars = () => {
-    bars.forEach((b, i) => {
-      const wob = 0.5 + 0.5 * Math.sin(simT * 7 + i * 0.85);
-      const h = 0.16 + 0.84 * clampNum(level * (0.4 + 0.6 * wob), 0, 1);
-      b.style.transform = `scaleY(${h.toFixed(3)})`;
-    });
-  };
-
-  const frame = now => {
-    raf = requestAnimationFrame(frame);
-    const dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
-    last = now;
-    simT += dt;
-    const raw = vpSimulatedEnergy(simT);
-    const target = clampNum(((raw - o.floor) / Math.max(0.01, 1 - o.floor)) * o.sensitivity, 0, 1);
-    const tau = Math.max(1, target > level ? o.attack : o.release) / 1000;
-    level += (target - level) * (1 - Math.exp(-dt / tau));
-    btn.style.setProperty("--vp-level", level.toFixed(3));
-    paintBars();
-    if (timeEl) timeEl.textContent = fmtTime(performance.now() - startedAt);
-  };
-
-  const start = source => {
-    if (active) return false;
-    if (o.onStart?.({ source }) === false) return false;
-    active = true;
-    startedAt = performance.now();
-    last = 0;
-    simT = 0;
-    level = 0;
-    cancelArmed = false;
-    setMode(null);
-    btn.setAttribute("data-open", "");
-    btn.setAttribute("aria-pressed", "true");
-    btn.setAttribute("aria-label", "Stop voice input");
-    if (srEl) srEl.textContent = "Recording";
-    if (timeEl) timeEl.textContent = "0:00";
-    raf = requestAnimationFrame(frame);
-    return true;
-  };
-
-  const finish = (reason, silent = false) => {
-    if (!active) return;
-    active = false;
-    cancelAnimationFrame(raf);
-    const duration = (performance.now() - startedAt) / 1000;
-    btn.removeAttribute("data-open");
-    btn.removeAttribute("data-cancel");
-    btn.removeAttribute("data-pressed");
-    btn.setAttribute("aria-pressed", "false");
-    btn.setAttribute("aria-label", "Start voice input");
-    btn.style.setProperty("--vp-dx", "0");
-    btn.style.setProperty("--vp-level", "0");
-    level = 0;
-    paintBars();
-    setMode(null);
-    cancelArmed = false;
-    if (srEl) srEl.textContent = reason === "cancel" ? "Recording cancelled" : "Recording stopped";
-    if (!silent) o.onStop?.({ reason, duration });
-  };
-
-  const releasePointer = () => {
-    if (pointerId === null) return;
-    try { if (btn.hasPointerCapture(pointerId)) btn.releasePointerCapture(pointerId); } catch {}
-    pointerId = null;
-  };
-
-  btn.addEventListener("pointerdown", e => {
-    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
-    e.preventDefault();
-    btn.setAttribute("data-pressed", "");
-    btn.style.setProperty("--vp-s", String(o.pressScale));
-    if (active) {
-      finish("tap");
-      return;
-    }
-    pointerId = e.pointerId;
-    try { btn.setPointerCapture(pointerId); } catch {}
-    downX = e.clientX;
-    if (!start("pointer")) {
-      releasePointer();
-      return;
-    }
-    setMode(o.mode === "toggle" ? "toggle" : "hold");
-  });
-
-  btn.addEventListener("pointermove", e => {
-    if (e.pointerId !== pointerId || !active || mode !== "hold" || !o.slideToCancel) return;
-    const dx = Math.min(0, e.clientX - downX);
-    btn.style.setProperty("--vp-dx", String(Math.max(dx, -o.cancelDistance) * 0.6));
-    const armed = dx <= -o.cancelDistance;
-    if (armed !== cancelArmed) {
-      cancelArmed = armed;
-      btn.toggleAttribute("data-cancel", armed);
-      updateHint();
-    }
-  });
-
-  const onPointerEnd = (e, cancelled) => {
-    btn.removeAttribute("data-pressed");
-    btn.style.setProperty("--vp-s", "1");
-    if (e.pointerId !== pointerId) return;
-    releasePointer();
-    btn.style.setProperty("--vp-dx", "0");
-    if (!active) return;
-    if (cancelled || cancelArmed) {
-      finish("cancel");
-      return;
-    }
-    const heldMs = performance.now() - startedAt;
-    const toToggle = o.mode === "toggle" || (o.mode === "auto" && heldMs < o.holdAfter);
-    if (toToggle) setMode("toggle");
-    else finish("release");
-  };
-  btn.addEventListener("pointerup", e => onPointerEnd(e, false));
-  btn.addEventListener("pointercancel", e => onPointerEnd(e, true));
-
-  btn.addEventListener("keydown", e => {
-    if ((e.key === " " || e.key === "Enter") && !e.repeat) {
-      e.preventDefault();
-      if (active) finish("keyboard");
-      else if (start("keyboard")) setMode("toggle");
-    }
-  });
-  btn.addEventListener("keyup", e => { if (e.key === " ") e.preventDefault(); });
-  btn.addEventListener("click", e => e.preventDefault());
-  btn.addEventListener("contextmenu", e => e.preventDefault());
-
-  const onDocKey = e => {
-    if (e.key === "Escape" && active) finish("cancel");
-  };
-  document.addEventListener("keydown", onDocKey);
-
-  return {
-    element: btn,
-    isActive: () => active,
-    start(source = "api") {
-      if (start(source)) setMode("toggle");
-    },
-    stop(reason = "api", { silent = false } = {}) {
-      finish(reason, silent);
-    },
-    destroy() {
-      cancelAnimationFrame(raf);
-      document.removeEventListener("keydown", onDocKey);
-      btn.remove();
-    }
-  };
-}
-
-/* ============================================================
-   4. THOUGHTLINE CONTROLLER (RESPONSE TIMING & TRACE)
-   ============================================================ */
-const TL_EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
-const TL_EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
-const TL_GLYPH_DONE = 0.55;
-const TL_CHECK = `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7.5"/></svg>`;
-const tlFmt = ds => (ds < 600 ? `${(ds / 10).toFixed(1)}s` : `${Math.floor(ds / 600)}m ${((ds % 600) / 10).toFixed(1)}s`);
-const tlSpoken = ds =>
-  ds < 600
-    ? `${(ds / 10).toFixed(1)} seconds`
-    : `${Math.floor(ds / 600)} minutes ${((ds % 600) / 10).toFixed(1)} seconds`;
-
-function createThoughtLineElement({
-  label = "Working…",
-  doneLabel = "",
-  steps = [],
-  working = true,
-  elapsedSec = 0,
-  showTimer = true,
-  collapsible = true,
-  collapseOnSettle = true,
-  shimmer = true,
-  breathPeriod = 1.6,
-  breathDepth = 0.45,
-  settleDuration = 350,
-  settleBlur = 2,
-  shimmerDuration = 1.8
-} = {}) {
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const doneText = doneLabel || (showTimer ? "Done in" : "Done");
-  const depth = reduce ? Math.min(breathDepth, 0.2) : breathDepth;
-  const period = reduce ? breathPeriod * 1.5 : breathPeriod;
-  const trough = 1 - depth;
-  const sheen = shimmer && !reduce;
-
-  let isWorking = !!working;
-  let open = isWorking;
-  let hasTrace = false;
-  let ds = Math.round(Number(elapsedSec || 0) * 10);
-  let interval = 0;
-  let anims = [];
-  const startedAt = performance.now();
-
+function createStatusLine({ working = true, elapsedSec = 0 } = {}) {
   const root = document.createElement("div");
-  root.className = "thought-line";
-  root.style.setProperty("--tl-settle", `${settleDuration}ms`);
-  root.style.setProperty("--tl-blur", `${settleBlur}px`);
-  root.style.setProperty("--tl-shimmer", `${shimmerDuration}s`);
-  if (isWorking) root.setAttribute("data-working", "");
+  root.className = "status-line";
+  root.setAttribute("role", "status");
+  root.toggleAttribute("data-working", working);
+  const label = document.createElement("span");
+  label.className = "status-line__label";
+  const timer = document.createElement("span");
+  timer.className = "status-line__timer";
+  root.append(label, timer);
 
-  const head = document.createElement(collapsible ? "button" : "div");
-  head.className = "thought-line__head";
-  if (collapsible) {
-    head.type = "button";
-    head.tabIndex = -1;
-  }
+  let startedAt = performance.now();
+  let interval = 0;
+  const elapsed = () => (performance.now() - startedAt) / 1000;
 
-  const glyph = document.createElement("span");
-  glyph.className = "thought-line__glyph";
-  glyph.setAttribute("aria-hidden", "true");
-  glyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.6L18.4 9.4l-4.6 1.8L12 15.8l-1.8-4.6L5.6 9.4l4.6-1.8z"/></svg>`;
-
-  const stack = document.createElement("span");
-  stack.className = "thought-line__label";
-  stack.setAttribute("aria-hidden", "true");
-
-  const workText = document.createElement("span");
-  workText.className = "thought-line__text";
-  if (isWorking) workText.setAttribute("data-active", "");
-  const breath = document.createElement("span");
-  breath.className = "thought-line__breath";
-  if (sheen) breath.setAttribute("data-shimmer", "");
-  breath.textContent = label;
-  workText.appendChild(breath);
-
-  const doneEl = document.createElement("span");
-  doneEl.className = "thought-line__text thought-line__text--done";
-  if (!isWorking) doneEl.setAttribute("data-active", "");
-  doneEl.textContent = doneText;
-  stack.append(workText, doneEl);
-
-  const timer = showTimer ? document.createElement("span") : null;
-  if (timer) {
-    timer.className = "thought-line__timer";
-    timer.setAttribute("aria-hidden", "true");
-    if (!isWorking) timer.setAttribute("data-done", "");
-    timer.textContent = tlFmt(ds);
-  }
-
-  const chevron = collapsible ? document.createElement("span") : null;
-  if (chevron) {
-    chevron.className = "thought-line__chevron";
-    chevron.setAttribute("aria-hidden", "true");
-    chevron.innerHTML = `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
-  }
-
-  const sr = document.createElement("span");
-  sr.className = "thought-line__sr";
-  sr.setAttribute("role", "status");
-  sr.textContent = isWorking ? label : showTimer ? `${doneText} ${tlSpoken(ds)}` : doneText;
-
-  head.append(glyph, stack);
-  if (timer) head.appendChild(timer);
-  if (chevron) head.appendChild(chevron);
-  head.appendChild(sr);
-  root.appendChild(head);
-
-  const stopAnims = () => {
-    anims.forEach(a => a.cancel());
-    anims = [];
-  };
-
-  const startBreath = () => {
-    stopAnims();
-    if (depth <= 0 || !glyph.animate) return;
-    const frames = [{ opacity: trough }, { opacity: 1 }, { opacity: trough }];
-    const base = { duration: period * 1000, easing: TL_EASE_IN_OUT, iterations: Infinity, fill: "both" };
-    anims.push(glyph.animate(frames, { ...base, delay: 0 }));
-    if (!sheen) anims.push(breath.animate(frames, { ...base, delay: 140 }));
-  };
-
-  const place = glide => {
-    if (!timer) return;
-    const active = isWorking ? workText : doneEl;
-    const shift = active.offsetWidth - stack.offsetWidth;
-    if (!glide) timer.style.transition = "none";
-    timer.style.transform = `translateX(${shift}px)`;
-    if (!glide) {
-      void timer.offsetWidth;
-      timer.style.transition = "";
-    }
-  };
-
-  const ro = new ResizeObserver(() => place(false));
-  ro.observe(workText);
-  ro.observe(doneEl);
-
-  const paint = value => {
-    ds = value;
-    if (timer) timer.textContent = tlFmt(value);
-  };
-
-  let traceEl = null;
-  let stepsBox = null;
-  const trace = [];
-
-  const syncOpen = () => {
-    const show = open && hasTrace;
-    root.toggleAttribute("data-open", show);
-    if (traceEl) {
-      traceEl.toggleAttribute("data-open", open);
-      traceEl.setAttribute("aria-hidden", String(!open));
-    }
-    if (collapsible && hasTrace) head.setAttribute("aria-expanded", String(open));
-  };
-
-  const ensureTrace = () => {
-    if (hasTrace) return;
-    hasTrace = true;
-    if (collapsible) {
-      head.setAttribute("data-toggle", "");
-      head.tabIndex = 0;
-      chevron?.setAttribute("data-on", "");
-    }
-    traceEl = document.createElement("div");
-    traceEl.className = "thought-line__trace";
-    const fold = document.createElement("div");
-    fold.className = "thought-line__fold";
-    stepsBox = document.createElement("div");
-    stepsBox.className = "thought-line__steps";
-    fold.appendChild(stepsBox);
-    traceEl.appendChild(fold);
-    root.appendChild(traceEl);
-    syncOpen();
-  };
-
-  const markDone = row => {
-    row.setAttribute("data-done", "");
-    const mark = row.querySelector(".thought-line__mark");
-    if (mark) mark.innerHTML = TL_CHECK;
-  };
-
-  const pushStep = text => {
-    trace.push(text);
-    ensureTrace();
-    const prev = stepsBox.lastElementChild;
-    if (prev && !prev.hasAttribute("data-done")) markDone(prev);
-    const row = document.createElement("div");
-    row.className = "thought-line__step";
-    const done = !isWorking;
-    if (done) row.setAttribute("data-done", "");
-    row.innerHTML = `<span class="thought-line__mark" aria-hidden="true">${done ? TL_CHECK : '<i class="thought-line__pulse"></i>'}</span><span class="thought-line__step-text"></span>`;
-    row.querySelector(".thought-line__step-text").textContent = text;
-    stepsBox.appendChild(row);
-  };
-
-  head.addEventListener("click", () => {
-    if (collapsible && hasTrace) {
-      open = !open;
-      syncOpen();
-    }
-  });
-
-  steps.forEach(pushStep);
-
-  if (isWorking) {
-    startBreath();
-    interval = setInterval(() => paint(Math.floor((performance.now() - startedAt) / 100)), 100);
+  if (working) {
+    label.textContent = "Working";
+    timer.textContent = fmtElapsed(0);
+    interval = setInterval(() => { timer.textContent = fmtElapsed(elapsed()); }, 100);
   } else {
-    glyph.style.opacity = String(TL_GLYPH_DONE);
+    label.textContent = "Done in";
+    timer.textContent = fmtElapsed(elapsedSec);
   }
-  syncOpen();
 
   return {
     element: root,
-    pushStep,
-    getSteps: () => trace.slice(),
-    getElapsed() {
-      return Number(((performance.now() - startedAt) / 1000).toFixed(1));
+    getElapsed: () => Number(elapsed().toFixed(1)),
+    setLabel(text) {
+      if (root.hasAttribute("data-working")) label.textContent = text;
     },
-    settle(finalElapsedSec) {
-      if (!isWorking) return;
-      isWorking = false;
+    settle(finalSec) {
       clearInterval(interval);
-      ro.disconnect();
-
-      if (typeof finalElapsedSec === "number" && !Number.isNaN(finalElapsedSec)) {
-        paint(Math.round(finalElapsedSec * 10));
-      }
-
-      const cur = parseFloat(getComputedStyle(glyph).opacity) || 1;
-      stopAnims();
-      glyph.style.transition = "none";
-      glyph.style.opacity = String(cur);
-      void glyph.offsetWidth;
-      glyph.style.transition = `opacity ${settleDuration}ms ${TL_EASE_OUT}`;
-      glyph.style.opacity = String(TL_GLYPH_DONE);
-
       root.removeAttribute("data-working");
-      workText.removeAttribute("data-active");
-      doneEl.setAttribute("data-active", "");
-      timer?.setAttribute("data-done", "");
-
-      stepsBox?.querySelectorAll(".thought-line__step").forEach(markDone);
-      if (collapseOnSettle) open = false;
-      syncOpen();
-      place(true);
-      sr.textContent = showTimer ? `${doneText} ${tlSpoken(ds)}` : doneText;
+      label.textContent = "Done in";
+      timer.textContent = fmtElapsed(typeof finalSec === "number" && !Number.isNaN(finalSec) ? finalSec : elapsed());
     }
   };
 }
 
-/* ============================================================
-   5. PROMPTBAR CONTROLLER (NO EFFORT PICKER)
-   ============================================================ */
-const PB_SOURCES = [
-  { key: "files", name: "Photos & files", description: "Upload from this device", attach: true },
-  { key: "web", name: "Web search", description: "Ground the reply in live results", prefix: "@web " }
-];
 
-function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
+// Promptbar controller
+const PB_SOURCES = [
+  { key: "image", name: "Photo", description: "One image, sent with your message", action: "image" },
+  { key: "docs", name: "Documents", description: "PDF, DOCX, text, code", action: "docs" }
+];
+const PB_COMMANDS = [
+  { key: "summarize", name: "/summarize", description: "Digest the thread so far", withText: "Summarize the following in 3 to 5 short bullet points:", bare: "Summarize our conversation so far in 3 to 5 short bullet points." },
+  { key: "compare", name: "/compare", description: "Two options side by side", withText: "Compare these two options side by side, listing pros and cons for each:", bare: "Compare the two options we have been discussing side by side, with pros and cons for each." },
+  { key: "draft", name: "/draft", description: "Write a first version", withText: "Write a first draft of the following:", bare: "Write a first draft based on what we have discussed." },
+  { key: "explain", name: "/explain", description: "A plain-language walkthrough", withText: "Explain the following in plain language, step by step:", bare: "Explain the last answer in plain language, step by step." },
+  { key: "tasks", name: "/tasks", description: "Turn this into a to-do list", withText: "Turn the following into a clear numbered to-do list:", bare: "Turn what we have discussed into a clear numbered to-do list." }
+];
+function mountPromptBar(mountEl, { onSend, onStop, onAttach, onMic }) {
   if (!mountEl) return null;
   mountEl.innerHTML = `
     <div class="prompt-bar" id="pbRoot">
       <div class="prompt-bar__menu" id="pbMenu" role="listbox" style="display:none;"></div>
       <div class="prompt-bar__field" id="pbField">
-        <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ for sources)" aria-label="Prompt"></textarea>
+        <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ sources, / commands)" aria-label="Prompt"></textarea>
         <div class="prompt-bar__bar">
           <button type="button" class="prompt-bar__tool" id="pbPlusBtn" aria-label="Add files and sources" title="Sources & Files">+</button>
           <span class="prompt-bar__spacer"></span>
-          <span class="prompt-bar__voice" id="pbVoiceMount"></span>
+          <button type="button" class="prompt-bar__tool" id="pbMicBtn" aria-label="Start dictation" aria-pressed="false" title="Dictate">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+          </button>
           <button type="button" class="prompt-bar__send" id="pbSendBtn" disabled aria-label="Send">
             <svg class="prompt-bar__glyph" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
               <path id="pbGlyphPath" d="M12 4.5L18.5 11L14.25 11L14.25 19.5L9.75 19.5L9.75 11L5.5 11Z" />
@@ -1482,11 +1035,12 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   const pbInput = mountEl.querySelector("#pbInput");
   const pbPlusBtn = mountEl.querySelector("#pbPlusBtn");
   const pbSendBtn = mountEl.querySelector("#pbSendBtn");
+  const pbMicBtn = mountEl.querySelector("#pbMicBtn");
   const pbGlyphPath = mountEl.querySelector("#pbGlyphPath");
 
-  let menuOpen = false;
+  let menuKind = null;
   let activeIdx = 0;
-  let lastIndex = 0;
+  const lastIndexByKind = { at: 0, slash: 0 };
   let busy = false;
   let hasAttachment = false;
   let listening = false;
@@ -1505,16 +1059,16 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   };
 
   const closeMenu = () => {
-    menuOpen = false;
+    menuKind = null;
     pbMenu.style.display = "none";
     pbMenu.innerHTML = "";
     pbPlusBtn.removeAttribute("data-on");
   };
 
   const parseToken = text => {
-    const m = /(^|\s)@([\w-]*)$/.exec(text);
+    const m = /(^|\s)([@/])([\w-]*)$/.exec(text);
     if (!m) return null;
-    return { query: m[2].toLowerCase(), start: m.index + m[1].length };
+    return { kind: m[2] === "@" ? "at" : "slash", query: m[3].toLowerCase(), start: m.index + m[1].length };
   };
 
   const glideToIndex = idx => {
@@ -1522,26 +1076,29 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     const indicator = pbMenu.querySelector(".prompt-bar__glide-indicator");
     if (!rows.length || !indicator) return;
     activeIdx = clampNum(idx, 0, rows.length - 1);
-    lastIndex = activeIdx;
+    if (menuKind) lastIndexByKind[menuKind] = activeIdx;
     rows.forEach((r, i) => r.setAttribute("data-active", String(i === activeIdx)));
     const targetRow = rows[activeIdx];
     indicator.style.transform = `translateY(${targetRow.offsetTop - 6}px)`;
     indicator.style.height = `${targetRow.offsetHeight}px`;
   };
 
-  const renderMenu = (queryStr = "") => {
-    menuOpen = true;
+  const renderMenu = (kind, queryStr = "") => {
+    menuKind = kind;
     pbMenu.style.display = "block";
-    pbPlusBtn.setAttribute("data-on", "");
+    pbMenu.setAttribute("data-kind", kind);
+    pbPlusBtn.toggleAttribute("data-on", kind === "at");
 
-    const items = PB_SOURCES.filter(s => s.name.toLowerCase().includes(queryStr));
+    const items = kind === "at"
+      ? PB_SOURCES.filter(s => s.name.toLowerCase().includes(queryStr))
+      : PB_COMMANDS.filter(c => c.name.replace(/^\//, "").toLowerCase().startsWith(queryStr));
 
     if (!items.length) {
       pbMenu.innerHTML = `<div class="prompt-bar__empty">No matches for “${escapeHtml(queryStr)}”</div>`;
       return;
     }
 
-    const startIdx = Math.min(lastIndex, items.length - 1);
+    const startIdx = Math.min(lastIndexByKind[kind] ?? 0, items.length - 1);
 
     pbMenu.innerHTML = `
       <div class="prompt-bar__glide-indicator" aria-hidden="true"></div>
@@ -1561,10 +1118,15 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
         const chosen = items[idx];
         const tok = parseToken(pbInput.value);
         const head = tok ? pbInput.value.slice(0, tok.start) : pbInput.value;
-        lastIndex = idx;
-        pbInput.value = chosen.attach ? head : `${head}${chosen.prefix}`;
-        closeMenu();
-        if (chosen.attach) onAttach?.();
+        lastIndexByKind[kind] = idx;
+        if (chosen.action) {
+          pbInput.value = head;
+          closeMenu();
+          onAttach?.(chosen.action);
+        } else {
+          pbInput.value = `${head}${chosen.name} `;
+          closeMenu();
+        }
         autoResizeInput();
         updateSendState();
         pbInput.focus();
@@ -1584,7 +1146,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     }
     const text = pbInput.value.trim();
     if (!text && !hasAttachment) return;
-    onSend?.(text, { model: { key: "moondream2", name: "Moondream2" } });
+    onSend?.(text);
     pbInput.value = "";
     autoResizeInput();
     dismissed = false;
@@ -1596,13 +1158,13 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     dismissed = false;
     autoResizeInput();
     updateSendState();
-    const tok = dismissed ? null : parseToken(pbInput.value);
-    if (tok) renderMenu(tok.query);
-    else if (menuOpen) closeMenu();
+    const tok = !dismissed ? parseToken(pbInput.value) : null;
+    if (tok) renderMenu(tok.kind, tok.query);
+    else if (menuKind === "at" || menuKind === "slash") closeMenu();
   });
 
   pbInput.addEventListener("keydown", e => {
-    if (menuOpen) {
+    if (menuKind) {
       const rows = pbMenu.querySelectorAll(".prompt-bar__row");
       if (e.key === "ArrowDown" && rows.length) {
         e.preventDefault();
@@ -1629,22 +1191,30 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); triggerSend(); }
   });
 
-  pbPlusBtn.addEventListener("click", () => (menuOpen ? closeMenu() : renderMenu("")));
+  pbPlusBtn.addEventListener("click", () => (menuKind === "at" ? closeMenu() : renderMenu("at", "")));
   pbSendBtn.addEventListener("click", triggerSend);
+  pbMicBtn.addEventListener("click", () => onMic?.(listening));
   pbField.addEventListener("click", e => { if (e.target === pbField) pbInput.focus(); });
   document.addEventListener("pointerdown", e => { if (!pbRoot.contains(e.target)) closeMenu(); });
 
   return {
-    getCurrentMeta() {
-      return { model: { key: "moondream2", name: "Moondream2" } };
-    },
+    getText() { return pbInput.value; },
     setBusy(val) { busy = !!val; updateSendState(); },
     setHasAttachment(val) { hasAttachment = !!val; updateSendState(); },
     setDictationState(val) {
       listening = !!val;
-      pbRoot.toggleAttribute("data-voice", listening);
+      pbMicBtn.toggleAttribute("data-on", listening);
+      pbMicBtn.setAttribute("aria-pressed", String(listening));
+      pbMicBtn.setAttribute("aria-label", listening ? "Stop dictation" : "Start dictation");
       if (listening) closeMenu();
-      pbInput.placeholder = listening ? "Listening…" : "Ask anything (@ for sources)";
+      pbInput.placeholder = listening ? "Listening…" : "Ask anything (@ sources, / commands)";
+    },
+    setText(txt) {
+      pbInput.value = String(txt ?? "");
+      autoResizeInput();
+      updateSendState();
+      pbInput.focus();
+      pbInput.setSelectionRange(pbInput.value.length, pbInput.value.length);
     },
     appendText(txt) {
       pbInput.value = pbInput.value.trim() ? `${pbInput.value.trimEnd()} ${txt}` : txt;
@@ -1656,9 +1226,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   };
 }
 
-/* ============================================================
-   6. APP STATE, FILE HANDLING & CHAT ENGINE
-   ============================================================ */
+// App state, file handling & chat engine
 function readAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1668,82 +1236,439 @@ function readAsDataUrl(file) {
   });
 }
 
-function clearAttachedFile() {
-  appState.attachedFile = null;
-  if ($("fileInput")) $("fileInput").value = "";
-  $("attachmentTray")?.classList.remove("open");
-  if ($("attachmentThumb")) {
-    $("attachmentThumb").src = "";
-    $("attachmentThumb").classList.remove("visible");
+/* ---------- Documents: parsing, storage and retrieval ---------- */
+const DOC_LIMITS = {
+  perMessage: 5,
+  perChat: 10,
+  textBytes: 2 * 1024 * 1024,
+  binaryBytes: 15 * 1024 * 1024,
+  imageBytes: 6 * 1024 * 1024,
+  charsPerDoc: 300000
+};
+const CHUNK_SIZE = 900;
+const CHUNK_OVERLAP = 120;
+// Moondream2 has a short (~2k token) context, so everything injected into a prompt is capped.
+const CONTEXT_CHARS = { docsOnly: 2400 };
+const HISTORY_TURNS = 4;
+const HISTORY_CHARS = 450;
+const DOCX_EXT = /\.docx$/i;
+const TEXT_EXT = /\.(txt|md|markdown|py|js|mjs|ts|tsx|jsx|c|cc|cpp|h|hpp|java|kt|go|rs|rb|php|cs|swift|sh|bash|html|htm|css|scss|json|jsonl|csv|tsv|sql|xml|yml|yaml|toml|ini|cfg|log|tex|r|ipynb)$/i;
+const GENERIC_DOC_RE = /\b(summari[sz]e|summary|overview|tl;?dr|analy[sz]e|review|main points?|key points?|attached|this (document|file|pdf|doc|paper|report|code|text|notes?)|the (document|file|pdf|doc|paper|report|notes?)|what('?s| is) (it|this) about)\b/i;
+const STOPWORDS = new Set((
+  "the and for with that this from are was were you your have has had not but can could would should what which when " +
+  "where who how why does did into about than then there their them they his her she him its our out all any one two " +
+  "use using used please tell give show make get let also just like more most some such only over under between each " +
+  "other these those been being will shall may might must file document doc pdf attached"
+).split(" "));
+
+const newDocId = () => `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+
+let pdfjsPromise = null;
+function loadPdfjs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import("./vendor/pdf.min.mjs")
+      .then(mod => {
+        mod.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
+        return mod;
+      })
+      .catch(err => {
+        pdfjsPromise = null;
+        throw new Error("couldn't load the PDF reader");
+      });
   }
-  if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
-  if ($("attachmentName")) $("attachmentName").textContent = "";
-  if ($("attachmentMeta")) $("attachmentMeta").textContent = "";
-  promptBarApi?.setHasAttachment(false);
+  return pdfjsPromise;
 }
 
-async function handleFileSelected(file) {
+let mammothPromise = null;
+function loadMammoth() {
+  if (window.mammoth) return Promise.resolve(window.mammoth);
+  if (!mammothPromise) {
+    mammothPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = new URL("./vendor/mammoth.browser.min.js", import.meta.url).href;
+      s.onload = () => (window.mammoth ? resolve(window.mammoth) : reject(new Error("couldn't load the DOCX reader")));
+      s.onerror = () => {
+        mammothPromise = null;
+        reject(new Error("couldn't load the DOCX reader"));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  return mammothPromise;
+}
+
+async function extractPdfText(file) {
+  const pdfjs = await loadPdfjs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  let pdf;
+  try {
+    pdf = await pdfjs.getDocument({ data }).promise;
+  } catch (err) {
+    if (err?.name === "PasswordException") throw new Error("password-protected PDF");
+    throw new Error("not a readable PDF");
+  }
+  try {
+    let out = "";
+    for (let p = 1; p <= pdf.numPages && out.length < DOC_LIMITS.charsPerDoc; p++) {
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      const lines = [];
+      let line = "";
+      for (const item of content.items) {
+        if (typeof item.str !== "string") continue;
+        line += item.str;
+        if (item.hasEOL) {
+          lines.push(line);
+          line = "";
+        }
+      }
+      if (line) lines.push(line);
+      out += `${lines.join("\n")}\n\n`;
+    }
+    return out;
+  } finally {
+    pdf.destroy();
+  }
+}
+
+async function extractDocxText(file) {
+  const mammoth = await loadMammoth();
+  try {
+    const { value } = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    return value;
+  } catch {
+    throw new Error("not a readable DOCX");
+  }
+}
+
+async function readDocumentText(file) {
+  const name = file.name || "";
+  if (PDF_EXT.test(name) || file.type === "application/pdf") {
+    if (file.size > DOC_LIMITS.binaryBytes) throw new Error("larger than 15 MB");
+    return { kind: "pdf", text: await extractPdfText(file) };
+  }
+  if (DOCX_EXT.test(name)) {
+    if (file.size > DOC_LIMITS.binaryBytes) throw new Error("larger than 15 MB");
+    return { kind: "docx", text: await extractDocxText(file) };
+  }
+  if (TEXT_EXT.test(name) || (file.type || "").startsWith("text/")) {
+    if (file.size > DOC_LIMITS.textBytes) throw new Error("larger than 2 MB");
+    const text = await file.text();
+    if (text.includes("\u0000")) throw new Error("looks like a binary file");
+    return { kind: "text", text };
+  }
+  throw new Error("unsupported type (use PDF, DOCX, text or code)");
+}
+
+function normalizeDocText(text) {
+  return String(text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u0000/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function chunkText(text, size = CHUNK_SIZE, overlap = CHUNK_OVERLAP) {
+  const chunks = [];
+  let i = 0;
+  while (i < text.length) {
+    let end = Math.min(i + size, text.length);
+    if (end < text.length) {
+      const from = i + Math.floor(size * 0.6);
+      const win = text.slice(from, end);
+      const brk = Math.max(win.lastIndexOf("\n\n"), win.lastIndexOf("\n"), win.lastIndexOf(". "));
+      if (brk > 0) end = from + brk + 1;
+    }
+    const piece = text.slice(i, end).trim();
+    if (piece) chunks.push(piece);
+    if (end >= text.length) break;
+    i = Math.max(end - overlap, i + 1);
+  }
+  return chunks;
+}
+
+const tokenize = s => (String(s).toLowerCase().match(/[\p{L}\p{N}_+#]{3,}/gu) || []).filter(w => !STOPWORDS.has(w));
+
+// Picks the chunks most relevant to the question, within a character budget.
+function retrieveDocContext(docs, query, budget, justAttached) {
+  const all = [];
+  docs.forEach((d, di) => d.chunks.forEach((text, ci) => all.push({ di, ci, name: d.name, text })));
+  if (!all.length) return { text: "", used: [] };
+
+  const df = new Map();
+  for (const c of all) {
+    c.words = new Map();
+    for (const w of tokenize(c.text)) c.words.set(w, (c.words.get(w) || 0) + 1);
+    for (const w of c.words.keys()) df.set(w, (df.get(w) || 0) + 1);
+  }
+  const terms = [...new Set(tokenize(query))];
+  for (const c of all) {
+    c.score = 0;
+    for (const w of terms) {
+      const tf = c.words.get(w);
+      if (tf) c.score += (1 + Math.log(tf)) * Math.log(1 + all.length / df.get(w));
+    }
+  }
+
+  let order = all.filter(c => c.score > 0).sort((a, b) => b.score - a.score);
+  if (!order.length) {
+    // Nothing matched. Only fall back to the start of the documents when the user is clearly
+    // talking about them (just attached, or "summarize this"); otherwise leave them out.
+    if (!justAttached && !GENERIC_DOC_RE.test(query)) return { text: "", used: [] };
+    order = [...all].sort((a, b) => a.ci - b.ci || a.di - b.di);
+  }
+
+  const chosen = [];
+  let used = 0;
+  for (const c of order) {
+    const cost = c.text.length + 8;
+    if (used + cost > budget) {
+      if (!chosen.length) {
+        chosen.push({ ...c, text: clip(c.text, budget - 8) });
+        used = budget;
+      }
+      continue;
+    }
+    chosen.push(c);
+    used += cost;
+    if (used >= budget - 120) break;
+  }
+
+  chosen.sort((a, b) => a.di - b.di || a.ci - b.ci);
+  const names = [...new Set(chosen.map(c => c.name))];
+  const text = names
+    .map(n => `[${n}]\n${chosen.filter(c => c.name === n).map(c => c.text).join("\n…\n")}`)
+    .join("\n\n");
+  return { text, used: names };
+}
+
+/* Per-chat document store (IndexedDB, with an in-memory cache). Not synced to the cloud. */
+const docCache = new Map();
+
+function openDocDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("tesseract_docs", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("docs", { keyPath: "sid" });
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function docDbRun(mode, fn) {
+  const db = await openDocDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("docs", mode);
+    const req = fn(tx.objectStore("docs"));
+    tx.oncomplete = () => {
+      db.close();
+      resolve(req?.result);
+    };
+    tx.onerror = tx.onabort = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+async function getSessionDocs(sid) {
+  if (docCache.has(sid)) return docCache.get(sid);
+  let docs = [];
+  try {
+    const row = await docDbRun("readonly", store => store.get(sid));
+    docs = row?.docs || [];
+  } catch {}
+  docCache.set(sid, docs);
+  return docs;
+}
+
+async function saveSessionDocs(sid, docs) {
+  docCache.set(sid, docs);
+  try {
+    await docDbRun("readwrite", store => store.put({ sid, docs }));
+  } catch {
+    showNotice("Documents won't survive a reload (browser storage unavailable)", 6000);
+  }
+}
+
+async function deleteSessionDocs(sid) {
+  docCache.delete(sid);
+  try {
+    await docDbRun("readwrite", store => store.delete(sid));
+  } catch {}
+}
+
+/* ---------- Attachments (composer tray) ---------- */
+function clearAttachedFile() {
+  appState.pendingDocs = [];
+  appState.pendingImage = null;
+  if ($("fileInput")) $("fileInput").value = "";
+  if ($("docInput")) $("docInput").value = "";
+  renderAttachmentTray();
+}
+
+function renderAttachmentTray() {
+  const tray = $("attachmentTray");
+  if (!tray) return;
+  tray.textContent = "";
+
+  const rows = [];
+  if (appState.pendingImage) {
+    const img = appState.pendingImage;
+    rows.push({ thumb: img.dataUrl, name: img.name, meta: `${formatBytes(img.size)} · sent with your message`, remove: () => { appState.pendingImage = null; } });
+  }
+  for (const d of appState.pendingDocs) {
+    rows.push({
+      name: d.name,
+      meta: d.loading ? "Reading…" : `${formatBytes(d.size)} · ${d.chars.toLocaleString("en-US")} characters${d.truncated ? " (trimmed)" : ""}`,
+      remove: () => { appState.pendingDocs = appState.pendingDocs.filter(x => x !== d); }
+    });
+  }
+
+  for (const row of rows) {
+    const item = document.createElement("div");
+    item.className = "attachment-item";
+    if (row.thumb) {
+      const thumb = document.createElement("img");
+      thumb.className = "attachment-thumb visible";
+      thumb.alt = "";
+      thumb.src = row.thumb;
+      item.appendChild(thumb);
+    } else {
+      const icon = document.createElement("span");
+      icon.className = "attachment-doc-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+      item.appendChild(icon);
+    }
+    const text = document.createElement("div");
+    text.className = "attachment-text-group";
+    const name = document.createElement("div");
+    name.className = "attachment-name";
+    name.textContent = row.name;
+    const meta = document.createElement("div");
+    meta.className = "attachment-meta";
+    meta.textContent = row.meta;
+    text.append(name, meta);
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn-remove-file";
+    rm.setAttribute("aria-label", `Remove ${row.name}`);
+    rm.innerHTML = "&times;";
+    rm.onclick = () => {
+      row.remove();
+      renderAttachmentTray();
+    };
+    item.append(text, rm);
+    tray.appendChild(item);
+  }
+
+  tray.classList.toggle("open", rows.length > 0);
+  promptBarApi?.setHasAttachment(rows.length > 0);
+}
+
+async function handleImageSelected(file) {
+  if ($("fileInput")) $("fileInput").value = "";
   if (!file) return;
-  const isImage = file.type.startsWith("image/") || IMAGE_EXTS.test(file.name);
-  const isPdf = file.type === "application/pdf" || PDF_EXT.test(file.name);
-  const maxSize = isImage ? 6 * 1024 * 1024 : 4 * 1024 * 1024;
-  if (file.size > maxSize) {
-    showNotice(`File exceeds ${formatBytes(maxSize)} limit`);
-    if ($("fileInput")) $("fileInput").value = "";
+  const okType = /^image\/(png|jpe?g|webp)$/.test(file.type) || IMAGE_EXTS.test(file.name);
+  if (!okType) {
+    showNotice("Use a PNG, JPG or WebP image", 6000);
+    return;
+  }
+  if (file.size > DOC_LIMITS.imageBytes) {
+    showNotice(`Image is larger than ${formatBytes(DOC_LIMITS.imageBytes)}`, 6000);
+    return;
+  }
+  try {
+    const dataUrl = await readAsDataUrl(file);
+    appState.pendingImage = { name: file.name, size: file.size, dataUrl };
+    renderAttachmentTray();
+  } catch {
+    showNotice("Unable to read that image", 6000);
+  }
+}
+
+async function handleDocsSelected(fileList) {
+  const files = Array.from(fileList || []);
+  if ($("docInput")) $("docInput").value = "";
+  if (!files.length) return;
+
+  const sess = getActiveSession();
+  const stored = sess ? (await getSessionDocs(sess.id)).length : 0;
+  const pending = appState.pendingDocs.length;
+  const room = Math.min(DOC_LIMITS.perMessage - pending, DOC_LIMITS.perChat - stored - pending);
+  if (room <= 0) {
+    showNotice(`Limit reached: ${DOC_LIMITS.perMessage} documents per message, ${DOC_LIMITS.perChat} per chat`, 6000);
     return;
   }
 
-  try {
-    if (isImage) {
-      const dataUrl = await readAsDataUrl(file);
-      appState.attachedFile = { name: file.name, size: file.size, kind: "image", dataUrl };
-      if ($("attachmentThumb")) {
-        $("attachmentThumb").src = dataUrl;
-        $("attachmentThumb").classList.add("visible");
-      }
-      if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "none";
-      if ($("attachmentName")) $("attachmentName").textContent = file.name;
-      if ($("attachmentMeta")) $("attachmentMeta").textContent = `${formatBytes(file.size)} • Vision ready (Moondream2)`;
-    } else if (isPdf) {
-      const rawText = await file.text();
-      const extracted = rawText.replace(/[^\x20-\x7E\n\r]/g, " ").replace(/\s+/g, " ").trim();
-      const hasReadable = extracted.length > 40;
-      appState.attachedFile = {
-        name: file.name,
-        size: file.size,
-        kind: "pdf",
-        content: hasReadable ? extracted.slice(0, MAX_FILE_CHARS) : ""
-      };
-      $("attachmentThumb")?.classList.remove("visible");
-      if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
-      if ($("attachmentName")) $("attachmentName").textContent = file.name;
-      if ($("attachmentMeta")) {
-        $("attachmentMeta").textContent = hasReadable
-          ? `${formatBytes(file.size)} • PDF text extracted`
-          : `${formatBytes(file.size)} • PDF attached (scanned/no text layer)`;
-      }
-    } else {
-      let content = await file.text();
-      let truncated = false;
-      if (content.length > MAX_FILE_CHARS) {
-        content = content.slice(0, MAX_FILE_CHARS);
-        truncated = true;
-      }
-      appState.attachedFile = { name: file.name, size: file.size, kind: "text", content };
-      $("attachmentThumb")?.classList.remove("visible");
-      if ($("attachmentDocIcon")) $("attachmentDocIcon").style.display = "block";
-      if ($("attachmentName")) $("attachmentName").textContent = file.name;
-      if ($("attachmentMeta")) {
-        $("attachmentMeta").textContent = `${formatBytes(file.size)}${truncated ? " • trimmed to 12k chars" : ""}`;
-      }
-    }
+  const errors = [];
+  if (files.length > room) errors.push(`only ${room} more allowed here, skipped ${files.length - room}`);
 
-    $("attachmentTray")?.classList.add("open");
-    promptBarApi?.setHasAttachment(true);
+  await Promise.all(files.slice(0, room).map(async file => {
+    if (appState.pendingDocs.some(d => d.name === file.name && d.size === file.size)) return;
+    const stub = { id: newDocId(), name: file.name, size: file.size, loading: true };
+    appState.pendingDocs.push(stub);
+    renderAttachmentTray();
+    try {
+      const { kind, text } = await readDocumentText(file);
+      const normalized = normalizeDocText(text);
+      if (normalized.length < 10) throw new Error(kind === "pdf" ? "no text found (scanned PDF?)" : "no readable text");
+      const clean = normalized.slice(0, DOC_LIMITS.charsPerDoc);
+      Object.assign(stub, {
+        loading: false,
+        kind,
+        chars: clean.length,
+        truncated: normalized.length > clean.length,
+        chunks: chunkText(clean)
+      });
+    } catch (err) {
+      appState.pendingDocs = appState.pendingDocs.filter(d => d !== stub);
+      errors.push(`${file.name}: ${err.message || "couldn't read it"}`);
+    }
+    renderAttachmentTray();
+  }));
+
+  if (errors.length) showNotice(errors[0] + (errors.length > 1 ? ` (+${errors.length - 1} more)` : ""), 7000);
+}
+
+/* ---------- Web search and prompt assembly ---------- */
+function safeHttpUrl(value) {
+  try {
+    const u = new URL(String(value));
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
   } catch {
-    showNotice("Unable to read that file");
-    clearAttachedFile();
+    return "";
   }
+}
+
+const hostOf = url => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
+
+/* Web search runs on the backend, so the client only assembles document context. */
+function buildPrompt({ question, docText }) {
+  if (!docText) return question;
+  return `Excerpts from the user's documents:\n${docText}\n\n`
+    + `Answer using the excerpts above. If they do not contain the answer, say so.\n\n`
+    + `Question: ${question}`;
+}
+
+function parseSlashCommand(text) {
+  const m = String(text).match(/^\/(\w+)\b[ \t]*([\s\S]*)$/);
+  const cmd = m && PB_COMMANDS.find(c => c.key === m[1].toLowerCase());
+  return cmd ? { cmd, rest: m[2].trim() } : { cmd: null, rest: String(text).trim() };
+}
+
+function expandSlashCommand(text) {
+  const { cmd, rest } = parseSlashCommand(text);
+  if (!cmd) return text;
+  return rest ? `${cmd.withText}\n${rest}` : cmd.bare;
 }
 
 function startVoiceCapture() {
@@ -1756,13 +1681,20 @@ function startVoiceCapture() {
     const rec = new SpeechRecognition();
     rec.lang = "en-US";
     rec.continuous = true;
-    rec.interimResults = false;
+    rec.interimResults = true;
     voiceTranscript = "";
     voiceDiscard = false;
+    voiceBase = promptBarApi?.getText?.() ?? "";
+    // Write straight into the composer so words appear while you speak.
     rec.onresult = ev => {
+      let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (ev.results[i].isFinal) voiceTranscript += `${ev.results[i][0].transcript} `;
+        const chunk = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) voiceTranscript += `${chunk} `;
+        else interim += chunk;
       }
+      const live = `${voiceBase}${voiceTranscript}${interim}`.replace(/\s+/g, " ").trim();
+      if (live) promptBarApi?.setText(live);
     };
     rec.onerror = ev => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
@@ -1776,11 +1708,13 @@ function startVoiceCapture() {
       if (recognitionInstance !== rec) return;
       recognitionInstance = null;
       appState.voiceActive = false;
-      voicePillApi?.stop("end", { silent: true });
       promptBarApi?.setDictationState(false);
-      const text = voiceTranscript.trim();
+      if (voiceDiscard) promptBarApi?.setText(voiceBase.trim());
+      else {
+        const text = `${voiceBase}${voiceTranscript}`.replace(/\s+/g, " ").trim();
+        if (text) promptBarApi?.setText(text);
+      }
       voiceTranscript = "";
-      if (text && !voiceDiscard) promptBarApi?.appendText(text);
     };
     recognitionInstance = rec;
     rec.start();
@@ -1811,22 +1745,15 @@ function getActiveSession() {
 function openDrawer() {
   $("sidebar")?.classList.add("open");
   $("drawerBackdrop")?.classList.add("open");
+  $("menuToggleBtn")?.classList.remove("collapsed");
   $("menuToggleBtn")?.setAttribute("aria-expanded", "true");
 }
 
 function closeDrawer() {
   $("sidebar")?.classList.remove("open");
   $("drawerBackdrop")?.classList.remove("open");
+  $("menuToggleBtn")?.classList.add("collapsed");
   $("menuToggleBtn")?.setAttribute("aria-expanded", "false");
-}
-
-const isDockWide = () => window.matchMedia("(min-width: 900px)").matches;
-
-function setSidebarCollapsed(collapsed) {
-  $("sidebar")?.classList.remove("open");
-  $("drawerBackdrop")?.classList.remove("open");
-  document.querySelector(".app-shell")?.classList.toggle("sidebar-collapsed", collapsed);
-  $("menuToggleBtn")?.setAttribute("aria-expanded", String(!collapsed));
 }
 
 function saveLocalSessions() {
@@ -1855,6 +1782,7 @@ async function persistSession(session) {
 
 async function removeSession(id, e) {
   e.stopPropagation();
+  deleteSessionDocs(id);
   appState.sessions = appState.sessions.filter(s => s.id !== id);
   saveLocalSessions();
   if (appState.user && db && fbMod) {
@@ -1959,44 +1887,6 @@ async function initFirebaseSafely() {
   }
 }
 
-function domainOf(url) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-}
-
-async function searchWeb(base, query, limit = 4) {
-  const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(query)}&limit=${limit}`, 12000);
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = String(body.detail);
-    } catch {}
-    throw new Error(detail);
-  }
-  const data = await res.json();
-  const list = Array.isArray(data?.results) ? data.results : [];
-  return list
-    .filter(r => r && r.url && r.title)
-    .slice(0, limit)
-    .map(r => ({
-      title: String(r.title).slice(0, 120),
-      url: String(r.url),
-      snippet: String(r.snippet || "").slice(0, 500),
-      domain: domainOf(r.url)
-    }));
-}
-
-function groundWithSources(prompt, sources) {
-  const block = sources
-    .map((s, i) => `[${i + 1}] ${s.title} (${s.domain || s.url})\n${s.snippet || "(no excerpt)"}\n${s.url}`)
-    .join("\n\n");
-  return `${prompt}\n\n--- Web search results ---\n${block}\n--- end of results ---`;
-}
-
 function fetchWithTimeout(url, ms = 5000) {
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
     return fetch(url, { signal: AbortSignal.timeout(ms) });
@@ -2040,7 +1930,14 @@ async function checkBackendHealth(explicitUrl = "") {
     const res = await fetchWithTimeout(`${base}/health`, 5000);
     if (seq !== healthSeq) return false;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json().catch(() => ({}));
     setBackendStatus(true, "Online");
+    if (data.model) {
+      appState.serverModel = String(data.model);
+      const short = String(data.model).split("/").pop().replace(/-Instruct$/i, "");
+      if ($("statusModel")) $("statusModel").textContent = short;
+    }
+    appState.tokenRequired = !!data.token_required;
     return true;
   } catch (err) {
     if (seq !== healthSeq) return false;
@@ -2081,28 +1978,32 @@ async function deployTunnelSignal() {
   return await connectTunnel(raw, { rewriteInput: true });
 }
 
-function attachSources(group, sources) {
-  if (!Array.isArray(sources) || !sources.length) return;
-  const wrap = document.createElement("div");
-  wrap.className = "msg-sources";
-  sources.forEach(s => {
-    const link = document.createElement("a");
-    link.className = "msg-source";
-    link.href = s.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = s.domain || s.title || "source";
-    link.title = s.title || s.url;
-    wrap.appendChild(link);
-  });
-  group.appendChild(wrap);
+function historyGroupLabel(ts) {
+  const t = Number(ts);
+  if (!Number.isFinite(t) || t <= 0) return "Earlier";
+  const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const today = startOfDay(new Date());
+  const day = 86400000;
+  if (t >= today) return "Today";
+  if (t >= today - day) return "Yesterday";
+  if (t >= today - 7 * day) return "Previous 7 days";
+  return "Older";
 }
 
 function renderHistory() {
   const list = $("historyList");
   if (!list) return;
   list.innerHTML = "";
-  appState.sessions.forEach(s => {
+  let lastLabel = null;
+  [...appState.sessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).forEach(s => {
+    const label = historyGroupLabel(s.updatedAt ?? s.createdAt ?? s.id);
+    if (label !== lastLabel) {
+      const head = document.createElement("div");
+      head.className = "history-group-label";
+      head.textContent = label;
+      list.appendChild(head);
+      lastLabel = label;
+    }
     const item = document.createElement("div");
     item.className = `history-item ${s.id === appState.currentId ? "active" : ""}`;
     item.onclick = () => {
@@ -2116,6 +2017,7 @@ function renderHistory() {
     const del = document.createElement("button");
     del.type = "button";
     del.className = "btn-del-chat";
+    del.setAttribute("aria-label", "Delete chat");
     del.innerHTML = "&times;";
     del.onclick = e => removeSession(s.id, e);
     item.append(title, del);
@@ -2144,23 +2046,24 @@ function renderMessages() {
     const group = document.createElement("div");
     group.className = `msg-group ${m.role}`;
 
-    if (m.role === "user" && m.fileName) {
-      const tag = document.createElement("div");
-      tag.className = "msg-file-tag";
-      tag.innerHTML = `<span>&#128196;</span><span>${escapeHtml(m.fileName)}</span>`;
-      group.appendChild(tag);
+    const fileNames = m.role === "user" ? (Array.isArray(m.files) ? m.files : m.fileName ? [m.fileName] : []) : [];
+    if (fileNames.length) {
+      const tags = document.createElement("div");
+      tags.className = "msg-files";
+      for (const fileName of fileNames) {
+        const tag = document.createElement("div");
+        tag.className = "msg-file-tag";
+        tag.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+        const label = document.createElement("span");
+        label.textContent = fileName;
+        tag.appendChild(label);
+        tags.appendChild(tag);
+      }
+      group.appendChild(tags);
     }
 
     if (m.role === "assistant" && m.thought) {
-      const settledThought = createThoughtLineElement({
-        label: "Working…",
-        doneLabel: "Done in",
-        steps: m.thought.steps || [],
-        working: false,
-        elapsedSec: m.thought.elapsedSec || 0,
-        showTimer: true
-      });
-      group.appendChild(settledThought.element);
+      group.appendChild(createStatusLine({ working: false, elapsedSec: m.thought.elapsedSec || 0 }).element);
     }
 
     const formatted = formatText(m.content);
@@ -2170,30 +2073,76 @@ function renderMessages() {
     attachCopyHandlers(bubble, formatted.rawCodeBlocks);
     group.appendChild(bubble);
 
-    if (m.role === "assistant") attachSources(group, m.sources);
+    if (m.role === "assistant" && Array.isArray(m.sources) && m.sources.length) {
+      const box = document.createElement("div");
+      box.className = "msg-sources";
+      const heading = document.createElement("span");
+      heading.className = "msg-sources__label";
+      heading.textContent = "Sources";
+      box.appendChild(heading);
+      const list = document.createElement("ol");
+      let n = 0;
+      for (const src of m.sources) {
+        const li = document.createElement("li");
+        const href = src.url ? safeHttpUrl(src.url) : "";
+        if (href) {
+          n += 1;
+          const a = document.createElement("a");
+          a.href = href;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = src.title;
+          const host = document.createElement("span");
+          host.textContent = ` ${hostOf(href)}`;
+          li.append(`[${n}] `, a, host);
+        } else {
+          li.textContent = `Document: ${src.title}`;
+        }
+        list.appendChild(li);
+      }
+      box.appendChild(list);
+      group.appendChild(box);
+    }
 
-    if (m.role === "assistant" && idx === sess.messages.length - 1) {
+    if (m.role === "assistant" && m.note) {
+      const noteEl = document.createElement("div");
+      noteEl.className = "msg-note";
+      noteEl.textContent = m.note;
+      group.appendChild(noteEl);
+    }
+
+    if (m.role === "assistant") {
       const footer = document.createElement("div");
       footer.className = "assistant-footer";
 
-      const helpfulBtn = document.createElement("button");
-      helpfulBtn.type = "button";
-      helpfulBtn.className = "reaction-chip";
-      helpfulBtn.textContent = "Helpful";
-      helpfulBtn.onclick = () => helpfulBtn.classList.toggle("selected");
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "reaction-chip";
+      copyBtn.textContent = "Copy";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(String(m.content ?? ""));
+          copyBtn.textContent = "Copied";
+        } catch {
+          copyBtn.textContent = "Failed";
+        }
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
+      };
+      footer.appendChild(copyBtn);
 
-      const retryBtn = document.createElement("button");
-      retryBtn.type = "button";
-      retryBtn.className = "reaction-chip";
-      retryBtn.textContent = "Retry";
-      retryBtn.onclick = () => retryLastMessage();
-
-      footer.append(helpfulBtn, retryBtn);
-      if (m.meta) {
-        const lat = document.createElement("span");
-        lat.className = "latency-pill";
-        lat.textContent = m.meta;
-        footer.appendChild(lat);
+      if (idx === sess.messages.length - 1) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "reaction-chip";
+        retryBtn.textContent = "Retry";
+        retryBtn.onclick = () => retryLastMessage();
+        footer.appendChild(retryBtn);
+        if (m.meta) {
+          const lat = document.createElement("span");
+          lat.className = "latency-pill";
+          lat.textContent = m.meta;
+          footer.appendChild(lat);
+        }
       }
       group.appendChild(footer);
     }
@@ -2204,30 +2153,30 @@ function renderMessages() {
   if ($("stageScroll")) $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
 }
 
-function extractStreamDelta(line) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed === "data: [DONE]") return "";
+/* The backend streams NDJSON events: step, sources, delta, done, error. */
+function parseStreamEvent(line) {
+  const trimmed = String(line || "").trim();
+  if (!trimmed || trimmed === "data: [DONE]") return null;
   const payload = trimmed.startsWith("data:") ? trimmed.slice(5).trim() : trimmed;
-  if (!payload || payload === "[DONE]") return "";
+  if (!payload || payload === "[DONE]") return null;
 
   if (payload.startsWith("{") || payload.startsWith("[") || payload.startsWith('"')) {
     try {
       const obj = JSON.parse(payload);
-      if (typeof obj === "string") return obj;
-      return (
-        obj.delta ??
-        obj.token ??
-        obj.content ??
-        obj.reply ??
-        obj.choices?.[0]?.delta?.content ??
-        obj.choices?.[0]?.text ??
-        ""
-      );
+      if (typeof obj === "string") return { type: "delta", text: obj };
+      if (obj.type === "delta") return { type: "delta", text: obj.text || obj.delta || "" };
+      if (obj.type === "step") return { type: "step", label: obj.label || "" };
+      if (obj.type === "sources") return { type: "sources", sources: Array.isArray(obj.sources) ? obj.sources : [] };
+      if (obj.type === "done") return { type: "done", ...obj };
+      if (obj.type === "error") return { type: "error", message: obj.message || "The model stopped" };
+      const legacy = obj.delta ?? obj.token ?? obj.content ?? obj.reply
+        ?? obj.choices?.[0]?.delta?.content ?? obj.choices?.[0]?.text;
+      return legacy ? { type: "delta", text: legacy } : null;
     } catch {
-      return payload;
+      return { type: "delta", text: payload };
     }
   }
-  return payload;
+  return { type: "delta", text: payload };
 }
 
 const CHAT_TYPES = [
@@ -2275,62 +2224,66 @@ function generateChatTitle(text, file) {
 async function retryLastMessage() {
   const sess = getActiveSession();
   if (!sess || appState.isGenerating || sess.messages.length === 0) return;
-  if (sess.messages[sess.messages.length - 1].role === "assistant") {
-    sess.messages.pop();
-  }
-  const lastUser = sess.messages[sess.messages.length - 1];
+  let i = sess.messages.length - 1;
+  if (sess.messages[i].role === "assistant") i--;
+  const lastUser = sess.messages[i];
   if (!lastUser || lastUser.role !== "user") return;
-  sess.messages.pop();
-  await sendMessage(lastUser.content, promptBarApi?.getCurrentMeta() || {}, lastUser.payloadOverride);
-}
-
-async function sendMessage(rawText, meta = {}, payloadOverride = null) {
-  const raw = (rawText || "").trim();
-  const webToken = /(^|\s)@web\b\s*/i;
-  const wantsWeb = webToken.test(raw);
-  const trimmed = (wantsWeb ? raw.replace(webToken, "$1") : raw).replace(/[ \t]{2,}/g, " ").trim();
-  const webQuery = wantsWeb ? trimmed : "";
-  const file = appState.attachedFile;
-  const sess = getActiveSession();
-  if (wantsWeb && !trimmed) {
-    showNotice("Add what you want to search for");
+  if (lastUser.hadImage) {
+    showNotice("Re-attach the image, then send again", 6000);
     return;
   }
-  if ((!trimmed && !file && !payloadOverride) || appState.isGenerating || !sess) return;
+  sess.messages.length = i;
+  await sendMessage(lastUser.content, {
+    retry: true,
+    files: Array.isArray(lastUser.files) ? lastUser.files : lastUser.fileName ? [lastUser.fileName] : [],
+    webSearch: !!lastUser.webSearch
+  });
+}
 
-  const userPrompt = trimmed || `Analyze this attached file (${file.name}).`;
-  let payloadContent = payloadOverride || userPrompt;
-
-  if (!payloadOverride && file) {
-    if (file.kind === "image") {
-      payloadContent = userPrompt;
-    } else if (file.kind === "pdf") {
-      payloadContent = file.content
-        ? `${userPrompt}\n\n--- Attached PDF Text: ${file.name} ---\n\`\`\`\n${file.content}\n\`\`\``
-        : `${userPrompt}\n\n[Attached PDF: ${file.name} (${formatBytes(file.size)}) — no extractable text layer]`;
-    } else {
-      payloadContent = `${userPrompt}\n\n--- Attached File: ${file.name} ---\n\`\`\`\n${file.content}\n\`\`\``;
-    }
+async function sendMessage(rawText, opts = {}) {
+  const trimmed = (rawText || "").trim();
+  const sess = getActiveSession();
+  const retry = !!opts.retry;
+  const pendingDocs = retry ? [] : appState.pendingDocs;
+  const image = retry ? null : appState.pendingImage;
+  if (!sess || appState.isGenerating) return;
+  if (pendingDocs.some(d => d.loading)) {
+    showNotice("Still reading your files…");
+    return;
   }
+  if (!trimmed && !pendingDocs.length && !image) return;
+
+  const newDocs = pendingDocs.map(({ id, name, size, kind, chars, chunks }) => ({ id, name, size, kind, chars, chunks }));
+  const fileNames = retry ? (opts.files || []) : [...newDocs.map(d => d.name), ...(image ? [image.name] : [])];
+  const userPrompt = trimmed || (newDocs.length
+    ? `Analyze the attached ${newDocs.length === 1 ? "file" : "files"} (${newDocs.map(d => d.name).join(", ")}).`
+    : "Describe this image in detail.");
 
   appState.isGenerating = true;
   promptBarApi?.setBusy(true);
   activeAbortController = new AbortController();
 
+  if (newDocs.length) {
+    // Attachments stay attached, so only store the ones not saved already.
+    const storedDocs = await getSessionDocs(sess.id);
+    const known = new Set(storedDocs.map(d => d.id));
+    const fresh = newDocs.filter(d => !known.has(d.id));
+    if (fresh.length) await saveSessionDocs(sess.id, [...storedDocs, ...fresh]);
+  }
+
   if (sess.messages.length === 0) {
-    sess.title = generateChatTitle(trimmed, file);
+    sess.title = generateChatTitle(trimmed, fileNames[0] ? { name: fileNames[0] } : null);
     renderHistory();
   }
 
   sess.messages.push({
     role: "user",
     content: userPrompt,
-    fileName: file ? file.name : null,
-    payloadOverride: payloadContent
+    files: fileNames,
+    hadImage: !!image
   });
 
-  const attachedImage = file && file.kind === "image" ? { dataUrl: file.dataUrl, name: file.name } : null;
-  clearAttachedFile();
+  const attachedImage = image ? { dataUrl: image.dataUrl, name: image.name } : null;
   renderMessages();
 
   const feed = $("chatFeed");
@@ -2338,13 +2291,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   streamGroup.className = "msg-group assistant";
   streamGroup.id = "typingNode";
 
-  const thought = createThoughtLineElement({
-    label: "Working…",
-    doneLabel: "Done in",
-    steps: [],
-    working: true,
-    showTimer: true
-  });
+  const thought = createStatusLine({ working: true });
   streamGroup.appendChild(thought.element);
 
   const liveBubble = document.createElement("div");
@@ -2357,31 +2304,33 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
   let accumulatedReply = "";
   let serverLatency = null;
-
+  let serverSources = [];
   let sources = [];
+  let note = "";
+
   try {
     const base = normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
     if (!base) throw new Error("No tunnel URL connected");
+    const signal = activeAbortController.signal;
 
-    if (wantsWeb) {
-      thought.pushStep(`Searching the web for “${webQuery}”`);
-      try {
-        sources = await searchWeb(base, webQuery);
-        thought.pushStep(sources.length ? `Read ${sources.length} results` : "Search returned nothing");
-        if (sources.length) payloadContent = groundWithSources(payloadContent, sources);
-      } catch (err) {
-        thought.pushStep(`Search unavailable (${err.message})`);
-      }
-    }
+    const docs = await getSessionDocs(sess.id);
+    const asked = expandSlashCommand(userPrompt);
 
-    const apiMessages = sess.messages.map((m, i) => ({
+    // Web search is decided and performed by the backend; the stream reports it.
+    const justAttached = newDocs.length > 0 || (retry && fileNames.length > 0);
+    const docCtx = retrieveDocContext(docs, userPrompt, CONTEXT_CHARS.docsOnly, justAttached);
+    const payloadContent = buildPrompt({ question: asked, docText: docCtx.text });
+    sources = docCtx.used.map(name => ({ title: name, doc: true }));
+
+    const history = sess.messages.slice(0, -1).slice(-HISTORY_TURNS).map(m => ({
       role: m.role,
-      content: i === sess.messages.length - 1 && m.role === "user" ? payloadContent : (m.payloadOverride || m.content)
+      content: clip(m.role === "user" ? expandSlashCommand(m.content) : m.content, HISTORY_CHARS)
     }));
+    const apiMessages = [...history, { role: "user", content: payloadContent }];
 
     const bodyPayload = {
       app_name: "default",
-      model: "moondream2",
+      model: "auto",
       stream: true,
       max_new_tokens: 512,
       messages: apiMessages
@@ -2394,12 +2343,40 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 
     const res = await fetch(`${base}/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: requestHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(bodyPayload),
-      signal: activeAbortController.signal
+      signal
     });
 
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      throw new Error(res.status === 401 ? "the access token is missing or wrong" : `HTTP ${res.status}`);
+    }
+
+    let streamError = "";
+    let sawDone = false;
+    const applyEvent = line => {
+      const event = parseStreamEvent(line);
+      if (!event) return;
+      if (event.type === "step" && event.label) {
+        thought.setLabel(event.label);
+      } else if (event.type === "sources") {
+        serverSources = event.sources;
+      } else if (event.type === "delta" && event.text) {
+        accumulatedReply += event.text;
+        liveBubble.style.display = "block";
+        const formatted = formatText(accumulatedReply);
+        liveBubble.innerHTML = formatted.html;
+        attachCopyHandlers(liveBubble, formatted.rawCodeBlocks);
+        if ($("stageScroll")) $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
+      } else if (event.type === "done") {
+        sawDone = true;
+        if (event.latency_sec != null) serverLatency = Number(event.latency_sec);
+        if (Array.isArray(event.sources) && event.sources.length) serverSources = event.sources;
+        if (event.model) appState.serverModel = event.model;
+      } else if (event.type === "error") {
+        streamError = event.message || "The model stopped";
+      }
+    };
 
     const contentType = res.headers.get("content-type") || "";
     if (res.body && !contentType.includes("application/json")) {
@@ -2413,41 +2390,35 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? "";
-
-        for (const line of lines) {
-          const delta = extractStreamDelta(line);
-          if (delta) {
-            accumulatedReply += delta;
-            liveBubble.style.display = "block";
-            const formatted = formatText(accumulatedReply);
-            liveBubble.innerHTML = formatted.html;
-            attachCopyHandlers(liveBubble, formatted.rawCodeBlocks);
-            if ($("stageScroll")) $("stageScroll").scrollTop = $("stageScroll").scrollHeight;
-          }
-        }
+        lines.forEach(applyEvent);
       }
-
-      if (buffer.trim()) {
-        const tailDelta = extractStreamDelta(buffer);
-        if (tailDelta) accumulatedReply += tailDelta;
-      }
+      if (buffer.trim()) applyEvent(buffer);
     } else {
       const data = await res.json();
       accumulatedReply = data.reply ?? "";
       if (data.latency_sec != null) serverLatency = Number(data.latency_sec);
+      if (Array.isArray(data.sources) && data.sources.length) serverSources = data.sources;
+      sawDone = true;
     }
 
-    accumulatedReply = stripThinkBlock(accumulatedReply);
+    // A stream that ends without a done event, or with an error after text,
+    // is truncated: say so instead of passing it off as a finished answer.
+    if (streamError && !accumulatedReply) throw new Error(streamError);
+    if (streamError) note = "This answer was cut off before it finished.";
+    else if (!sawDone && accumulatedReply) note = "The connection dropped before the answer finished.";
+
+    sources = [...serverSources, ...sources];
 
     const finalElapsed = serverLatency && !Number.isNaN(serverLatency) ? serverLatency : thought.getElapsed();
     thought.settle(finalElapsed);
 
     sess.messages.push({
       role: "assistant",
-      content: accumulatedReply || "(Empty response)",
+      content: accumulatedReply.trim() || "(Empty response)",
       meta: `${finalElapsed.toFixed(1)}s`,
-      thought: { elapsedSec: finalElapsed, steps: thought.getSteps() },
-      sources: sources.length ? sources : undefined
+      thought: { elapsedSec: finalElapsed },
+      sources,
+      note
     });
     await persistSession(sess);
   } catch (err) {
@@ -2456,12 +2427,16 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     const isAborted = err.name === "AbortError";
     const fallbackMsg = isAborted
       ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Stopped response.")
-      : `Couldn't reach the backend (${err.message}). Check your Colab tunnel URL in the sidebar and click Connect.`;
+      : /token/i.test(err.message)
+        ? "The backend rejected the access token. Paste the token your Colab set as TESSERACT_TOKEN into the Access token field in the sidebar, then send again."
+        : `Couldn't reach the backend (${err.message}). Check your Colab tunnel URL in the sidebar and press Connect.`;
 
     sess.messages.push({
       role: "assistant",
       content: fallbackMsg,
-      thought: { elapsedSec: elapsed }
+      thought: { elapsedSec: elapsed },
+      sources: [],
+      note
     });
     await persistSession(sess);
   } finally {
@@ -2476,28 +2451,16 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 function bindEvents() {
   if ($("menuToggleBtn")) {
     $("menuToggleBtn").onclick = () => {
-      if (isDockWide()) {
-        setSidebarCollapsed(false);
-        return;
-      }
       if ($("sidebar")?.classList.contains("open")) closeDrawer();
       else openDrawer();
     };
   }
-  if ($("closeDrawerBtn")) {
-    $("closeDrawerBtn").onclick = () => {
-      if (isDockWide()) {
-        setSidebarCollapsed(true);
-        return;
-      }
-      closeDrawer();
-    };
-  }
+  if ($("closeDrawerBtn")) $("closeDrawerBtn").onclick = closeDrawer;
   if ($("drawerBackdrop")) $("drawerBackdrop").onclick = closeDrawer;
   if ($("newChatBtn")) $("newChatBtn").onclick = createNewSession;
 
-  if ($("fileInput")) $("fileInput").onchange = e => handleFileSelected(e.target.files?.[0]);
-  if ($("removeFileBtn")) $("removeFileBtn").onclick = clearAttachedFile;
+  if ($("fileInput")) $("fileInput").onchange = e => handleImageSelected(e.target.files?.[0]);
+  if ($("docInput")) $("docInput").onchange = e => handleDocsSelected(e.target.files);
 
   let tunnelTimer = 0;
   $("tunnelUrl")?.addEventListener("input", e => {
@@ -2523,22 +2486,55 @@ function bindEvents() {
     }
   });
 
-  if ($("deployTunnelBtn")) {
-    $("deployTunnelBtn").onclick = async () => {
-      const btn = $("deployTunnelBtn");
-      btn.disabled = true;
-      btn.textContent = "Connecting…";
-      try {
-        const ok = await deployTunnelSignal();
-        btn.textContent = ok ? "Connected" : "Connect";
-      } finally {
-        btn.disabled = false;
-      }
+  $("deployTunnelBtn")?.addEventListener("click", deployTunnelSignal);
+  $("themeToggleBtn")?.addEventListener("click", toggleTheme);
+
+  const appearanceToggle = $("appearanceToggle");
+  const appearancePanel = $("appearancePanel");
+  if (appearanceToggle && appearancePanel) {
+    appearanceToggle.onclick = () => {
+      const open = appearancePanel.hidden;
+      appearancePanel.hidden = !open;
+      appearanceToggle.setAttribute("aria-expanded", String(open));
+      $("appearanceSection")?.classList.toggle("open", open);
     };
   }
 
-  document.querySelectorAll(".suggestion-pill").forEach(pill => {
-    pill.onclick = () => sendMessage(pill.dataset.prompt, promptBarApi?.getCurrentMeta() || {});
+  document.querySelectorAll("[data-mode-choice]").forEach(btn => {
+    btn.onclick = () => {
+      applyTheme(btn.dataset.modeChoice, { persist: true });
+      mountHeroLogo();
+    };
+  });
+  document.querySelectorAll("[data-accent-choice]").forEach(btn => {
+    btn.onclick = () => applyAccent(btn.dataset.accentChoice, { persist: true });
+  });
+
+  if ($("accessToken")) {
+    $("accessToken").value = getAccessToken();
+    $("accessToken").addEventListener("input", e => {
+      try {
+        const value = e.target.value.trim();
+        if (value) localStorage.setItem(TOKEN_KEY, value);
+        else localStorage.removeItem(TOKEN_KEY);
+      } catch {}
+    });
+  }
+
+  const SUGGESTIONS = {
+    debug: { text: "Here is my code. Find the bug and suggest a fix:\n\n" },
+    explain: { text: "Explain this CSE topic step by step: " },
+    docs: { attach: "docs" },
+    image: { attach: "image" }
+  };
+  document.querySelectorAll(".suggestion-card[data-action]").forEach(card => {
+    card.onclick = () => {
+      const spec = SUGGESTIONS[card.dataset.action];
+      if (!spec) return;
+      if (spec.attach === "docs") $("docInput")?.click();
+      else if (spec.attach === "image") $("fileInput")?.click();
+      else promptBarApi?.setText(spec.text);
+    };
   });
 
   if ($("authActionBtn")) {
@@ -2571,6 +2567,91 @@ function bindEvents() {
   });
 }
 
+const THEME_KEY = "tesseract_theme";
+let destroyLogo = null;
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function mountHeroLogo() {
+  try { destroyLogo?.(); } catch {}
+  destroyLogo = null;
+  const light = currentTheme() === "light";
+  try {
+    destroyLogo = mountMetallicPaint($("electricLogoMount"), {
+      imageSrc: "./logo.png",
+      color: light ? "#374151" : "#e5e7eb",
+      backgroundColor: "transparent",
+      lightMode: light,
+      density: 2.2,
+      softness: 0.12,
+      dispersion: 0.35,
+      distortion: 0.08,
+      edgeBend: 0.65,
+      angle: 70,
+      speed: 1.2,
+      scale: 0.95,
+      rotation: 0,
+      mouseTilt: 0.65,
+      intro: true
+    });
+  } catch (err) {
+    console.warn("MetallicPaint skipped:", err);
+  }
+}
+
+function applyTheme(theme, { persist = false } = {}) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f6f5f2" : "#121315");
+  const btn = $("themeToggleBtn");
+  if (btn) {
+    btn.setAttribute("aria-checked", String(theme === "dark"));
+    btn.setAttribute("aria-label", "Dark mode");
+    btn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  }
+  document.querySelectorAll("[data-mode-choice]").forEach(option =>
+    option.setAttribute("aria-pressed", String(option.dataset.modeChoice === theme)));
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, theme); } catch {}
+  }
+}
+
+function applyAccent(accent, { persist = false } = {}) {
+  const next = ACCENTS.includes(accent) ? accent : "ice";
+  if (next === "ice") document.documentElement.removeAttribute("data-accent");
+  else document.documentElement.setAttribute("data-accent", next);
+  document.querySelectorAll("[data-accent-choice]").forEach(option =>
+    option.setAttribute("aria-pressed", String(option.dataset.accentChoice === next)));
+  if (persist) {
+    try { localStorage.setItem(ACCENT_KEY, next); } catch {}
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === "dark" ? "light" : "dark", { persist: true });
+  mountHeroLogo();
+}
+
+function initTheme() {
+  let savedAccent = null;
+  try { savedAccent = localStorage.getItem(ACCENT_KEY); } catch {}
+  applyAccent(ACCENTS.includes(savedAccent) ? savedAccent : "ice");
+
+  let saved = null;
+  try { saved = localStorage.getItem(THEME_KEY); } catch {}
+  const prefersLight = window.matchMedia?.("(prefers-color-scheme: light)").matches;
+  applyTheme(saved === "light" || saved === "dark" ? saved : prefersLight ? "light" : "dark");
+  mountHeroLogo();
+  window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", e => {
+    let chosen = null;
+    try { chosen = localStorage.getItem(THEME_KEY); } catch {}
+    if (chosen) return;
+    applyTheme(e.matches ? "light" : "dark");
+    mountHeroLogo();
+  });
+}
+
 window.tesseractUI = {
   openDrawer,
   closeDrawer,
@@ -2594,63 +2675,18 @@ function init() {
 
   try {
     promptBarApi = mountPromptBar($("promptBarMount"), {
-      onSend: (text, meta) => sendMessage(text, meta),
+      onSend: text => sendMessage(text),
       onStop: () => {
         activeAbortController?.abort();
       },
-      onAttach: () => $("fileInput")?.click()
+      onAttach: kind => $(kind === "docs" ? "docInput" : "fileInput")?.click(),
+      onMic: isListening => (isListening ? stopVoiceCapture("end") : startVoiceCapture())
     });
   } catch (err) {
     console.warn("PromptBar skipped:", err);
   }
 
-  try {
-    voicePillApi = mountVoicePill($("pbVoiceMount"), {
-      accentColor: "#f5f5f5",
-      iconColor: "#a1a1aa",
-      background: "#27272a",
-      size: 28,
-      shape: "pill",
-      reach: 8,
-      showTime: true,
-      waveform: true,
-      slideToCancel: true,
-      cancelDistance: 64,
-      attack: 40,
-      release: 240,
-      sensitivity: 1,
-      floor: 0.1,
-      openDuration: 200,
-      pressScale: 0.95,
-      mode: "auto",
-      holdAfter: 300,
-      onStart: () => startVoiceCapture(),
-      onStop: ({ reason }) => stopVoiceCapture(reason)
-    });
-  } catch (err) {
-    console.warn("VoicePill skipped:", err);
-  }
-
-  try {
-    mountMetallicPaint($("electricLogoMount"), {
-      imageSrc: "./logo.png",
-      color: "#bae6fd",
-      backgroundColor: "transparent",
-      density: 2.2,
-      softness: 0.12,
-      dispersion: 0.35,
-      distortion: 0.08,
-      edgeBend: 0.65,
-      angle: 70,
-      speed: 1.2,
-      scale: 0.95,
-      rotation: 0,
-      mouseTilt: 0.65,
-      intro: true
-    });
-  } catch (err) {
-    console.warn("MetallicPaint skipped:", err);
-  }
+  initTheme();
 
   initFirebaseSafely();
 

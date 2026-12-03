@@ -1,30 +1,99 @@
+"""
+TESSERACT backend: single-file version for Google Colab.
+
+Paste this whole file into ONE cell on a T4 runtime and run it (or `%run colab_server.py`).
+
+What it does:
+  1. Installs any missing packages (including num2words, which SmolVLM2 needs)
+  2. Loads HuggingFaceTB/SmolVLM2-2.2B-Instruct for images, and a text model for
+     plain questions (TESSERACT_TEXT_MODEL, empty string reuses the vision model)
+  3. Starts FastAPI in a background thread
+  4. Opens a Cloudflare quick tunnel and prints the public URL
+  5. Returns, so the cell finishes while the server keeps serving
+
+Re-running the cell is safe: an existing server on the port is reused instead of
+loading a second copy of the model into VRAM.
+
+Optional environment knobs (set before running the cell):
+  TESSERACT_TOKEN       shared secret. When set, /chat and /search require the
+                        X-TESSERACT-Token header (the app has a matching field)
+  TESSERACT_TEXT_MODEL  text model id, default Qwen/Qwen2.5-3B-Instruct.
+                        Set to "" to answer text with the vision model instead
+  TESSERACT_FAKE_MODEL  =1 skips the GPU and returns canned text (UI testing)
+  TESSERACT_SKIP_LOAD   =1 imports the app without loading models or starting it
+  PORT                  default 8000
+"""
+
+import importlib.util
+import os
+import subprocess
+import sys
+
+# ----------------------------------------------------------------------------
+# 1. Dependencies (only installs what is missing)
+# ----------------------------------------------------------------------------
+_REQUIRED = {
+    "fastapi": "fastapi",
+    "uvicorn": "uvicorn",
+    "pydantic": "pydantic",
+    "PIL": "pillow",
+    "accelerate": "accelerate",
+    "num2words": "num2words",
+    "transformers": "transformers>=4.50.0",
+}
+_missing = [pkg for mod, pkg in _REQUIRED.items() if importlib.util.find_spec(mod) is None]
+_NEEDS_DEPS = os.environ.get("TESSERACT_SKIP_LOAD") != "1" and os.environ.get("TESSERACT_FAKE_MODEL") != "1"
+if _missing and _NEEDS_DEPS:
+    print("Installing missing packages:", " ".join(_missing))
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *_missing], check=True)
+
+# ----------------------------------------------------------------------------
+# 2. Imports (stdlib + web layer only; torch is imported when a model loads)
+# ----------------------------------------------------------------------------
 import base64
 import html as html_lib
 import io
 import json
-import os
 import re
+import secrets
 import shutil
-import subprocess
 import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
-import torch
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from transformers import AutoModelForCausalLM
 
-MODEL_ID = "vikhyatk/moondream2"
-MODEL_REVISION = "2025-06-21"
+# ----------------------------------------------------------------------------
+# 3. Config
+# ----------------------------------------------------------------------------
+MODEL_ID = "HuggingFaceTB/SmolVLM2-2.2B-Instruct"
+TEXT_MODEL_ID = os.environ.get("TESSERACT_TEXT_MODEL", "Qwen/Qwen2.5-3B-Instruct").strip()
+FAKE_MODEL = os.environ.get("TESSERACT_FAKE_MODEL") == "1"
+TOKEN = os.environ.get("TESSERACT_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8000"))
 
-app = FastAPI(title="TESSERACT Moondream2 Backend", version="2.0.0")
+MAX_CONTEXT_CHARS = 7000       # oldest turns are dropped past this
+MAX_MESSAGE_CHARS = 4000       # per-message guard against a giant paste
+SEARCH_RESULTS = 4
+SEARCH_TTL_SEC = 600
+
+SYSTEM_PROMPT = (
+    "You are TESSERACT, a helpful, accurate assistant. "
+    "Answer in clear, connected prose paragraphs, the way a knowledgeable person would speak. "
+    "Open with a direct answer, then add only the detail that helps. "
+    "Use bullet points only when the user asks for a list, steps, or options. "
+    "Never restate the question, never pad the answer, and never say you are an AI. "
+    "Two to five sentences is usually enough. "
+    "If web search results are provided, use them and mention the source numbers you relied on."
+)
+
+app = FastAPI(title="TESSERACT SmolVLM2 Backend", version="3.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -34,6 +103,9 @@ app.add_middleware(
 )
 
 
+# ----------------------------------------------------------------------------
+# 4. Schemas
+# ----------------------------------------------------------------------------
 class ChatMessage(BaseModel):
     role: str
     content: str
@@ -41,18 +113,20 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     app_name: str = "default"
-    model: Optional[str] = "moondream2"
+    model: Optional[str] = "auto"
     messages: List[ChatMessage]
     image_base64: Optional[str] = None
     image_name: Optional[str] = None
     max_new_tokens: int = Field(default=384, ge=32, le=1024)
     stream: bool = False
+    search: Optional[bool] = None   # None = decide automatically
 
 
 class ChatResponse(BaseModel):
     reply: str
     model: str
     latency_sec: float
+    sources: List["SearchResult"] = Field(default_factory=list)
 
 
 class SearchResult(BaseModel):
@@ -68,76 +142,105 @@ class SearchResponse(BaseModel):
     results: List[SearchResult]
 
 
-def load_moondream():
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.float16 if device == "cuda" else torch.float32
-    print(f"Loading {MODEL_ID} ({MODEL_REVISION}) on {device} ({dtype})...")
-    model = AutoModelForCausalLM.from_pretrained(
-        MODEL_ID,
-        revision=MODEL_REVISION,
-        trust_remote_code=True,
-        torch_dtype=dtype,
-    ).to(device)
-    model.eval()
-    print("Moondream2 ready.")
-    return model
+def require_token(x_tesseract_token: str = Header(default="")) -> None:
+    if TOKEN and not secrets.compare_digest(x_tesseract_token, TOKEN):
+        raise HTTPException(status_code=401, detail="Missing or invalid access token")
 
 
-MODEL = load_moondream()
-BLANK_IMAGE = Image.new("RGB", (64, 64), color=(12, 22, 42))
-
-
-def decode_image(image_base64: Optional[str]) -> Image.Image:
+# ----------------------------------------------------------------------------
+# 5. Helpers: text, images, prompt building
+# ----------------------------------------------------------------------------
+def decode_image(image_base64: Optional[str]):
     if not image_base64:
-        return BLANK_IMAGE
+        return None
+    from PIL import Image
+
     raw = re.sub(r"^data:image/[^;]+;base64,", "", image_base64.strip())
-    img_bytes = base64.b64decode(raw)
-    return Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(raw))).convert("RGB")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image data: {exc}")
+    img.thumbnail((1024, 1024))
+    return img
 
 
-def build_prompt(messages: List[ChatMessage], has_image: bool) -> str:
-    cleaned = [
-        {"role": m.role.strip().lower(), "content": (m.content or "").strip()}
-        for m in messages
-        if (m.content or "").strip()
-    ]
+def _clean_messages(messages: List[ChatMessage]) -> List[dict]:
+    cleaned = []
+    for m in messages:
+        role = (m.role or "").strip().lower()
+        content = (m.content or "").strip()
+        if not content or role not in ("user", "assistant"):
+            continue
+        cleaned.append({"role": role, "content": content[:MAX_MESSAGE_CHARS]})
+    return cleaned
+
+
+def budget_messages(messages: List[dict], max_chars: int = MAX_CONTEXT_CHARS) -> List[dict]:
+    """Keep the newest turns that fit, always keeping the final user message."""
+    if not messages:
+        return []
+    kept: List[dict] = []
+    used = 0
+    for msg in reversed(messages):
+        cost = len(msg["content"]) + 16
+        if kept and used + cost > max_chars:
+            break
+        kept.append(msg)
+        used += cost
+    return list(reversed(kept))
+
+
+def build_chat_messages(messages: List[ChatMessage], image) -> List[dict]:
+    """OpenAI-style message list with the image on the newest user turn."""
+    cleaned = budget_messages(_clean_messages(messages))
     if not cleaned:
-        return "Describe this image in clear detail." if has_image else "Hello."
+        cleaned = [{"role": "user", "content": "Describe this image." if image else "Hello."}]
 
-    latest_user = cleaned[-1]["content"]
-    prior = cleaned[:-1][-4:]
-    if not prior:
-        return latest_user
+    payload: List[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    last_user = max((i for i, m in enumerate(cleaned) if m["role"] == "user"), default=-1)
 
-    history_lines = []
-    for item in prior:
-        speaker = "User" if item["role"] == "user" else "Assistant"
-        history_lines.append(f"{speaker}: {item['content']}")
-    history_block = "\n".join(history_lines)
-    return f"Previous context:\n{history_block}\n\nCurrent request: {latest_user}"
-
-
-@app.get("/health")
-def health():
-    return {
-        "status": "ok",
-        "model": MODEL_ID,
-        "revision": MODEL_REVISION,
-        "vision": True,
-        "cuda": torch.cuda.is_available(),
-    }
+    for idx, msg in enumerate(cleaned):
+        if idx == last_user and image is not None:
+            payload.append({
+                "role": "user",
+                "content": [{"type": "image", "image": image},
+                            {"type": "text", "text": msg["content"]}],
+            })
+        else:
+            payload.append({"role": msg["role"], "content": msg["content"]})
+    return payload
 
 
+def plain_messages(payload: List[dict]) -> List[dict]:
+    """Collapse the vision payload into plain text turns for a text-only model."""
+    out = []
+    for msg in payload:
+        content = msg["content"]
+        if isinstance(content, list):
+            text = " ".join(b.get("text", "") for b in content if b.get("type") == "text")
+            out.append({"role": msg["role"], "content": text.strip()})
+        else:
+            out.append({"role": msg["role"], "content": content})
+    return out
+
+
+# ----------------------------------------------------------------------------
+# 6. Search (keyless; first provider with results wins)
+# ----------------------------------------------------------------------------
 SEARCH_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+# Wikimedia rejects browser-shaped UAs (HTTP 429) and asks for a descriptive one.
+WIKI_UA = "TESSERACT/3.0 (self-hosted chat backend) python-urllib"
 _ANCHOR = re.compile(r"<a\b[^>]*>(.*?)</a>", re.S | re.I)
 _HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
 _SNIPPET = re.compile(
     r"<(a|td|div)\b[^>]*class=[\"'][^\"']*(?:result__snippet|result-snippet)[^\"']*[\"'][^>]*>(.*?)</\1>",
     re.S | re.I,
 )
+_SEARCH_CACHE: dict = {}
+_CACHE_LOCK = threading.Lock()
 
 
 def _strip_tags(fragment: str) -> str:
@@ -155,22 +258,17 @@ def _unwrap_ddg_link(href: str) -> str:
     return href
 
 
-def _fetch(url: str, data: Optional[bytes] = None, accept: str = "text/html") -> str:
+def _fetch(url: str, data: Optional[bytes] = None, accept: str = "text/html", ua: str = SEARCH_UA) -> str:
     request = urllib.request.Request(
         url,
         data=data,
-        headers={
-            "User-Agent": SEARCH_UA,
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept": accept,
-        },
+        headers={"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9", "Accept": accept},
     )
     with urllib.request.urlopen(request, timeout=12) as response:
         return response.read().decode("utf-8", "replace")
 
 
 def _parse_anchors(page: str, class_name: str, limit: int) -> List[SearchResult]:
-    """Collect result anchors by class name, tolerating any attribute order."""
     snippets = [_strip_tags(m.group(2)) for m in _SNIPPET.finditer(page)]
     pattern = re.compile(r"class=[\"'][^\"']*\b%s\b" % re.escape(class_name), re.I)
     results: List[SearchResult] = []
@@ -186,14 +284,12 @@ def _parse_anchors(page: str, class_name: str, limit: int) -> List[SearchResult]
             continue
         domain = urllib.parse.urlparse(url).netloc.replace("www.", "")
         index = len(results)
-        results.append(
-            SearchResult(
-                title=(_strip_tags(inner) or domain or url)[:160],
-                url=url,
-                snippet=(snippets[index] if index < len(snippets) else "")[:500],
-                domain=domain,
-            )
-        )
+        results.append(SearchResult(
+            title=(_strip_tags(inner) or domain or url)[:160],
+            url=url,
+            snippet=(snippets[index] if index < len(snippets) else "")[:500],
+            domain=domain,
+        ))
         if len(results) >= limit:
             break
     return results
@@ -201,8 +297,7 @@ def _parse_anchors(page: str, class_name: str, limit: int) -> List[SearchResult]
 
 def _search_ddg_html(query: str, limit: int) -> List[SearchResult]:
     body = urllib.parse.urlencode({"q": query, "kl": "us-en"}).encode()
-    page = _fetch("https://html.duckduckgo.com/html/", data=body)
-    return _parse_anchors(page, "result__a", limit)
+    return _parse_anchors(_fetch("https://html.duckduckgo.com/html/", data=body), "result__a", limit)
 
 
 def _search_ddg_lite(query: str, limit: int) -> List[SearchResult]:
@@ -211,31 +306,22 @@ def _search_ddg_lite(query: str, limit: int) -> List[SearchResult]:
 
 
 def _search_wikipedia(query: str, limit: int) -> List[SearchResult]:
-    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
-        {
-            "action": "query",
-            "list": "search",
-            "srsearch": query,
-            "srlimit": limit,
-            "srprop": "snippet",
-            "format": "json",
-            "utf8": 1,
-        }
-    )
-    payload = json.loads(_fetch(url, accept="application/json"))
+    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+        "action": "query", "list": "search", "srsearch": query,
+        "srlimit": limit, "srprop": "snippet", "format": "json", "utf8": 1,
+    })
+    payload = json.loads(_fetch(url, accept="application/json", ua=WIKI_UA))
     results: List[SearchResult] = []
     for item in payload.get("query", {}).get("search", []):
         title = str(item.get("title", "")).strip()
         if not title:
             continue
-        results.append(
-            SearchResult(
-                title=title[:160],
-                url="https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
-                snippet=_strip_tags(str(item.get("snippet", "")))[:500],
-                domain="en.wikipedia.org",
-            )
-        )
+        results.append(SearchResult(
+            title=title[:160],
+            url="https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+            snippet=_strip_tags(str(item.get("snippet", "")))[:500],
+            domain="en.wikipedia.org",
+        ))
     return results
 
 
@@ -245,14 +331,39 @@ SEARCH_PROVIDERS = (
     ("wikipedia", _search_wikipedia),
 )
 
+_SKIP_OPENING = re.compile(r"^\s*(hi|hey|hello|thanks|thank you|ok|okay|yes|no|sure|cool)\b", re.I)
+_TIME_SENSITIVE = re.compile(
+    r"\b(latest|current|currently|today|tonight|now|news|price|cost|release|released|"
+    r"version|update|weather|score|stock|who is|what is|when is|how much|compare|"
+    r"best|2024|2025|2026|trending|election|rate)\b",
+    re.I,
+)
 
-@app.get("/search", response_model=SearchResponse)
-def search(q: str, limit: int = 4):
-    """Keyless web search. Tries each provider in turn and reports which one answered."""
-    query = (q or "").strip()
+
+def should_search(text: str) -> bool:
+    """Cheap rule for 'does this question need the live web?'."""
+    t = (text or "").strip()
+    if len(t) < 12 or "```" in t:
+        return False
+    if _SKIP_OPENING.match(t):
+        return False
+    if _TIME_SENSITIVE.search(t):
+        return True
+    return t.endswith("?")
+
+
+def web_search(query: str, limit: int = SEARCH_RESULTS) -> tuple[str, List[SearchResult]]:
+    query = (query or "").strip()
     if len(query) < 2:
         raise HTTPException(status_code=400, detail="Search query is too short")
     limit = max(1, min(int(limit), 8))
+
+    key = f"{query.lower()}::{limit}"
+    now = time.time()
+    with _CACHE_LOCK:
+        hit = _SEARCH_CACHE.get(key)
+        if hit and now - hit[0] < SEARCH_TTL_SEC:
+            return hit[1], hit[2]
 
     failures = []
     for name, provider in SEARCH_PROVIDERS:
@@ -262,34 +373,347 @@ def search(q: str, limit: int = 4):
             failures.append(f"{name}: {type(exc).__name__}")
             continue
         if results:
-            return SearchResponse(query=query, provider=name, results=results)
+            with _CACHE_LOCK:
+                _SEARCH_CACHE[key] = (now, name, results)
+            return name, results
         failures.append(f"{name}: no results")
 
     raise HTTPException(status_code=502, detail="Search unavailable (" + "; ".join(failures) + ")")
 
 
-@app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest):
-    t0 = time.perf_counter()
-    has_image = bool(req.image_base64)
-    image = decode_image(req.image_base64)
-    prompt = build_prompt(req.messages, has_image)
-
-    with torch.inference_mode():
-        result = MODEL.query(image, prompt)
-
-    reply = ""
-    if isinstance(result, dict):
-        reply = str(result.get("answer", "")).strip()
-    else:
-        reply = str(result).strip()
-
-    elapsed = round(time.perf_counter() - t0, 2)
-    return ChatResponse(
-        reply=reply or "(No response generated)",
-        model=MODEL_ID,
-        latency_sec=elapsed,
+def ground_with_sources(prompt: str, sources: List[SearchResult]) -> str:
+    block = "\n\n".join(
+        f"[{i + 1}] {s.title} ({s.domain or s.url})\n{s.snippet or '(no excerpt)'}\n{s.url}"
+        for i, s in enumerate(sources)
     )
+    return (
+        f"{prompt}\n\n--- Web search results ---\n{block}\n--- end of results ---\n"
+        "Use these if they help, and cite them as [1], [2] and so on."
+    )
+
+
+# ----------------------------------------------------------------------------
+# 7. Models: loaded once, lazily, behind a single generation lock
+# ----------------------------------------------------------------------------
+GEN_LOCK = threading.Lock()
+
+
+class _FakeEngine:
+    """No-GPU stand-in so the UI can be exercised end to end."""
+
+    def __init__(self):
+        self.vision_name = "fake-vision"
+        self.text_name = "fake-text"
+
+    def reply(self, payload: List[dict], image, max_new_tokens: int) -> Iterator[str]:
+        last = ""
+        for msg in reversed(payload):
+            if msg["role"] == "user":
+                content = msg["content"]
+                if isinstance(content, list):
+                    last = " ".join(b.get("text", "") for b in content if b.get("type") == "text")
+                else:
+                    last = content
+                break
+        words = (
+            "This is a test answer from the TESSERACT backend. "
+            "It confirms that streaming, the source chips below, and the connection all work. "
+            f"You asked: {last[:120]}"
+        ).split(" ")
+        for word in words:
+            time.sleep(0.01)
+            yield word + " "
+
+
+class _Engine:
+    def __init__(self):
+        self.processor = None
+        self.vlm = None
+        self.text_tokenizer = None
+        self.text_model = None
+        self.device = "cpu"
+        self.dtype = None
+        self.vision_name = MODEL_ID
+        self.text_name = TEXT_MODEL_ID or MODEL_ID
+        self._load_lock = threading.Lock()
+
+    def _pick_device(self):
+        import torch
+
+        if torch.cuda.is_available():
+            major, _ = torch.cuda.get_device_capability(0)
+            self.device = "cuda"
+            self.dtype = torch.bfloat16 if major >= 8 else torch.float16
+        else:
+            self.device = "cpu"
+            self.dtype = torch.float32
+            print("WARNING: no GPU found. Runtime > Change runtime type > T4 GPU.")
+
+    def load_vision(self):
+        with self._load_lock:
+            if self.vlm is not None:
+                return
+            import torch
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+
+            self._pick_device()
+            print(f"Loading {MODEL_ID} on {self.device} ({self.dtype})...")
+            self.processor = AutoProcessor.from_pretrained(MODEL_ID)
+            self.vlm = AutoModelForImageTextToText.from_pretrained(
+                MODEL_ID, torch_dtype=self.dtype
+            ).to(self.device)
+            self.vlm.eval()
+            print("SmolVLM2 ready.")
+
+    def load_text(self):
+        with self._load_lock:
+            if self.text_model is not None or not TEXT_MODEL_ID:
+                return
+            try:
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+
+                self._pick_device()
+                print(f"Loading {TEXT_MODEL_ID} on {self.device} ({self.dtype})...")
+                self.text_tokenizer = AutoTokenizer.from_pretrained(TEXT_MODEL_ID)
+                self.text_model = AutoModelForCausalLM.from_pretrained(
+                    TEXT_MODEL_ID, torch_dtype=self.dtype
+                ).to(self.device)
+                self.text_model.eval()
+                print(f"{TEXT_MODEL_ID} ready.")
+            except Exception as exc:
+                # Vision model still answers text if the second model fails to fit.
+                print(f"Text model unavailable ({type(exc).__name__}: {exc}). Using the vision model.")
+                self.text_model = None
+                self.text_name = MODEL_ID
+
+    def _streamer(self, tokenizer, kwargs):
+        from transformers import TextIteratorStreamer
+
+        streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        kwargs["streamer"] = streamer
+        model = kwargs.pop("_model")
+        failure: List[BaseException] = []
+
+        def _generate():
+            # torch.inference_mode() is thread-local, so it has to be entered in
+            # this thread: from the request thread it would be ignored and the
+            # whole answer would be generated with autograd enabled.
+            import torch
+
+            try:
+                with torch.inference_mode():
+                    model.generate(**kwargs)
+            except BaseException as exc:  # surfaced in the consuming thread
+                failure.append(exc)
+            finally:
+                # Always close the queue, or a crashed generate() leaves the reader
+                # blocked forever instead of reporting the failure.
+                streamer.end()
+
+        thread = threading.Thread(target=_generate, daemon=True)
+        thread.start()
+        try:
+            for chunk in streamer:
+                yield chunk
+        finally:
+            thread.join(timeout=5)
+
+        if failure:
+            raise RuntimeError(f"generation failed: {failure[0]}") from failure[0]
+        if thread.is_alive():
+            # The stream ended while the model was still generating, so what was
+            # sent is not a finished answer and the caller must say so.
+            raise RuntimeError("generation stopped before the answer was complete")
+
+    def reply(self, payload: List[dict], image, max_new_tokens: int) -> Iterator[str]:
+        if image is not None or not TEXT_MODEL_ID:
+            self.load_vision()
+            inputs = self.processor.apply_chat_template(
+                payload, add_generation_prompt=True, tokenize=True,
+                return_dict=True, return_tensors="pt",
+            )
+            inputs = {
+                k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
+                for k, v in inputs.items()
+            }
+            model, tokenizer = self.vlm, self.processor.tokenizer
+        else:
+            self.load_text()
+            if self.text_model is not None:
+                messages = plain_messages(payload)
+                inputs = self.text_tokenizer.apply_chat_template(
+                    messages, add_generation_prompt=True, tokenize=True,
+                    return_dict=True, return_tensors="pt",
+                )
+                inputs = {k: v.to(self.device) for k, v in inputs.items()}
+                model, tokenizer = self.text_model, self.text_tokenizer
+            else:
+                self.load_vision()
+                messages = plain_messages(payload)
+                inputs = self.processor.apply_chat_template(
+                    messages, add_generation_prompt=True, tokenize=True,
+                    return_dict=True, return_tensors="pt",
+                )
+                inputs = {
+                    k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
+                    for k, v in inputs.items()
+                }
+                model, tokenizer = self.vlm, self.processor.tokenizer
+
+        kwargs = dict(
+            _model=model,
+            do_sample=False,
+            max_new_tokens=max_new_tokens,
+            repetition_penalty=1.12,
+        )
+        yield from self._streamer(tokenizer, kwargs)
+
+    @property
+    def active_name(self) -> str:
+        return self.vision_name
+
+
+ENGINE = _FakeEngine() if FAKE_MODEL else _Engine()
+
+
+def _load_models_if_needed():
+    if isinstance(ENGINE, _FakeEngine):
+        return
+    ENGINE.load_vision()
+    if TEXT_MODEL_ID:
+        ENGINE.load_text()
+
+
+# ----------------------------------------------------------------------------
+# 8. Routes
+# ----------------------------------------------------------------------------
+@app.get("/health")
+def health():
+    cuda = False
+    if not FAKE_MODEL:
+        try:
+            import torch as _torch
+
+            cuda = bool(_torch.cuda.is_available())
+        except Exception:
+            cuda = False
+    return {
+        "status": "ok",
+        "model": ENGINE.vision_name if FAKE_MODEL else MODEL_ID,
+        "text_model": (ENGINE.text_name if not FAKE_MODEL else "fake-text"),
+        "vision": True,
+        "cuda": cuda,
+        "search": [name for name, _ in SEARCH_PROVIDERS],
+        "token_required": bool(TOKEN),
+        "streaming": True,
+    }
+
+
+@app.get("/search", response_model=SearchResponse)
+def search(q: str, limit: int = SEARCH_RESULTS, _: None = Depends(require_token)):
+    provider, results = web_search(q, limit)
+    return SearchResponse(query=q.strip(), provider=provider, results=results)
+
+
+def _reply_stream(req: ChatRequest) -> Iterator[dict]:
+    t0 = time.perf_counter()
+    image = decode_image(req.image_base64)
+    payload = build_chat_messages(req.messages, image)
+
+    # Ground the newest user turn, never "whatever happens to be last": a client
+    # can end on an assistant message, and rewriting that would corrupt history.
+    user_idx = -1
+    for idx in range(len(payload) - 1, -1, -1):
+        if payload[idx].get("role") == "user":
+            user_idx = idx
+            break
+
+    last_user = ""
+    if user_idx >= 0:
+        content = payload[user_idx]["content"]
+        last_user = content if isinstance(content, str) else " ".join(
+            b.get("text", "") for b in content if b.get("type") == "text"
+        )
+
+    sources: List[SearchResult] = []
+    want_search = req.search
+    if want_search is None:
+        want_search = image is None and should_search(last_user)
+    if want_search and user_idx >= 0 and len(last_user.strip()) >= 8:
+        yield {"type": "step", "label": "Searching the web"}
+        try:
+            provider, sources = web_search(last_user)
+            yield {"type": "step", "label": f"Read {len(sources)} results from {provider}"}
+            yield {"type": "sources", "sources": [s.model_dump() for s in sources]}
+            if isinstance(payload[user_idx]["content"], str):
+                payload[user_idx] = {
+                    "role": "user",
+                    "content": ground_with_sources(payload[user_idx]["content"], sources),
+                }
+        except HTTPException as exc:
+            yield {"type": "step", "label": str(exc.detail)}
+        except Exception as exc:
+            yield {"type": "step", "label": f"Search unavailable ({type(exc).__name__})"}
+
+    model_name = ENGINE.vision_name if image is not None else ENGINE.text_name
+    pieces: List[str] = []
+    GEN_LOCK.acquire()
+    try:
+        for chunk in ENGINE.reply(payload, image, req.max_new_tokens):
+            if chunk:
+                pieces.append(chunk)
+                yield {"type": "delta", "text": chunk}
+    except Exception as exc:
+        yield {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+        return
+    finally:
+        GEN_LOCK.release()
+
+    if not "".join(pieces).strip():
+        # An empty run is a failed stream, not an answer: report it as an error so
+        # the client cannot render nothing as a finished reply.
+        yield {"type": "error", "message": "The model stopped before finishing its answer. Please try again."}
+        return
+
+    yield {
+        "type": "done",
+        "complete": True,
+        "latency_sec": round(time.perf_counter() - t0, 2),
+        "model": model_name,
+        "sources": [s.model_dump() for s in sources],
+    }
+
+
+@app.post("/chat")
+def chat(req: ChatRequest, _: None = Depends(require_token)):
+    if not req.stream:
+        text, done = [], {}
+        for event in _reply_stream(req):
+            if event["type"] == "delta":
+                text.append(event["text"])
+            elif event["type"] in ("done", "error"):
+                done = event
+        if done.get("type") == "error":
+            raise HTTPException(status_code=503, detail=done["message"])
+        return ChatResponse(
+            reply=("".join(text).strip() or "(No response generated)"),
+            model=done.get("model", ENGINE.vision_name),
+            latency_sec=done.get("latency_sec", 0.0),
+            sources=[SearchResult(**s) for s in done.get("sources", [])],
+        )
+
+    def ndjson() -> Iterator[str]:
+        for event in _reply_stream(req):
+            yield json.dumps(event) + "\n"
+
+    return StreamingResponse(ndjson(), media_type="application/x-ndjson")
+
+
+# ----------------------------------------------------------------------------
+# 9. Cloudflare tunnel
+# ----------------------------------------------------------------------------
+TUNNEL_URL: Optional[str] = None
+_tunnel_ready = threading.Event()
 
 
 def ensure_cloudflared() -> str:
@@ -301,38 +725,92 @@ def ensure_cloudflared() -> str:
         return local_bin
     print("Installing cloudflared...")
     subprocess.run(
-        [
-            "wget",
-            "-q",
-            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
-            "-O",
-            local_bin,
-        ],
+        ["wget", "-q",
+         "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+         "-O", local_bin],
         check=True,
     )
     os.chmod(local_bin, 0o755)
     return local_bin
 
 
-def start_tunnel(port: int):
+def _run_tunnel(port: int):
+    global TUNNEL_URL
     bin_path = ensure_cloudflared()
     proc = subprocess.Popen(
         [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
     )
     url_pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
     for line in proc.stdout:
-        match = url_pattern.search(line)
-        if match:
-            print("\n" + "=" * 60)
-            print("TESSERACT MOONDREAM2 TUNNEL URL:")
-            print(match.group(0))
-            print("=" * 60 + "\n", flush=True)
+        if TUNNEL_URL is None:
+            match = url_pattern.search(line)
+            if match:
+                TUNNEL_URL = match.group(0)
+                _tunnel_ready.set()
+    print("Tunnel closed. Re-run the cell to open a new one.", flush=True)
 
 
-if __name__ == "__main__":
-    threading.Thread(target=start_tunnel, args=(PORT,), daemon=True).start()
-    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
+# ----------------------------------------------------------------------------
+# 10. Startup (idempotent: safe to re-run the cell)
+# ----------------------------------------------------------------------------
+_STATE = {"started": False}
+
+
+def _server_ready(port: int, timeout: int = 2) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def main():
+    if _STATE["started"]:
+        print(f"TESSERACT is already running at {TUNNEL_URL or 'the URL above'}.", flush=True)
+        return
+    if _server_ready(PORT):
+        print(f"A server is already listening on port {PORT}; reusing it.", flush=True)
+        _STATE["started"] = True
+        if TUNNEL_URL:
+            print(f"Tunnel URL: {TUNNEL_URL}", flush=True)
+        return
+
+    _STATE["started"] = True
+    _load_models_if_needed()
+
+    config = uvicorn.Config(app, host="0.0.0.0", port=PORT, log_level="warning")
+    server = uvicorn.Server(config)
+    threading.Thread(target=server.run, daemon=True, name="uvicorn").start()
+
+    deadline = time.time() + 120
+    while time.time() < deadline and not _server_ready(PORT):
+        time.sleep(1)
+
+    if os.environ.get("TESSERACT_NO_TUNNEL") == "1" or sys.platform != "linux":
+        print(f"Local server up on http://127.0.0.1:{PORT} (no tunnel outside Colab).", flush=True)
+        return
+
+    print(f"Local server up on port {PORT}. Opening tunnel...", flush=True)
+    threading.Thread(target=_run_tunnel, args=(PORT,), daemon=True, name="tunnel").start()
+
+    if _tunnel_ready.wait(timeout=90):
+        print("\n" + "=" * 64)
+        print("TESSERACT TUNNEL URL:")
+        print(TUNNEL_URL)
+        print("Test:", f"{TUNNEL_URL}/health")
+        if TOKEN:
+            print("Access token required (TESSERACT_TOKEN is set).")
+        print("=" * 64 + "\n", flush=True)
+    else:
+        print("Tunnel URL not found after 90s. Re-run this cell to retry.", flush=True)
+
+
+if __name__ == "__main__" and os.environ.get("TESSERACT_SKIP_LOAD") != "1":
+    main()
+    if "get_ipython" not in globals():
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
