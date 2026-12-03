@@ -5,12 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#030812" />
   <title>TESSERACT</title>
-  <link rel="icon" type="image/png" href="./logo.png" />
+  <link rel="icon" type="image/png" href="./logo-mark.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="glowCursorMount" class="glow-cursor bg-glow" aria-hidden="true"></div>
-
   <div class="app-shell">
     <div id="drawerBackdrop" class="drawer-backdrop"></div>
 
@@ -18,7 +16,7 @@
       <div class="sidebar-inner">
         <div class="sidebar-header">
           <div class="brand-lockup">
-            <img src="./logo.png" alt="TESSERACT" class="brand-mini-logo" />
+            <img src="./logo-mark.png" alt="TESSERACT" class="brand-mini-logo" />
             <span class="brand-name">TESSERACT</span>
           </div>
           <button type="button" id="closeDrawerBtn" class="icon-btn" aria-label="Close sidebar" title="Close">
@@ -42,37 +40,8 @@
             />
 
             <div class="deploy-action-row">
-              <button
-                type="button"
-                id="deployTunnelBtn"
-                name="deployTunnelBtn"
-                class="hold-button hold-button--sm deploy-hold-btn"
-                data-phase="idle"
-                data-direction="right"
-                data-glow="true"
-                aria-describedby="deployHoldHint"
-                style="--hb-radius: 10px; --hb-bg: #27272a; --hb-fill: #5227ff; --hb-text: #f5f5f5; --hb-fill-text: #ffffff; --hb-hold: 700ms; --hb-cycles: 1.818; --hb-release: 200ms; --hb-press: 0.97; --hb-wave: 6px;"
-              >
-                <span class="hold-button__pulse" aria-hidden="true"></span>
-                <span class="hold-button__label">
-                  <span class="hold-button__idle">Hold to Deploy</span>
-                  <span class="hold-button__done">Deployed</span>
-                </span>
-                <span class="hold-button__clip" aria-hidden="true">
-                  <span class="hold-button__fill">
-                    <span class="hold-button__label hold-button__label--fill">
-                      <span class="hold-button__idle">Hold to Deploy</span>
-                      <span class="hold-button__done">Deployed</span>
-                    </span>
-                  </span>
-                  <span class="hold-button__crest" aria-hidden="true">
-                    <span class="hold-button__label hold-button__label--fill">
-                      <span class="hold-button__idle">Hold to Deploy</span>
-                      <span class="hold-button__done">Deployed</span>
-                    </span>
-                  </span>
-                </span>
-                <span id="deployHoldHint" class="hold-button__sr">Press and hold to deploy tunnel</span>
+              <button type="button" id="deployTunnelBtn" name="deployTunnelBtn" class="btn-connect">
+                Connect
               </button>
             </div>
           </div>
@@ -123,14 +92,14 @@
           </div>
 
           <h1 class="hero-title">How can I help?</h1>
-          <p class="hero-subtitle">Ask anything, attach code or notes, or explore ideas beyond the limits!!!</p>
+          <p class="hero-subtitle">Ask anything, attach a file, or search the web.</p>
 
           <div class="suggestion-row">
             <button type="button" class="suggestion-pill" data-prompt="Debug or optimize my code snippet">
-              &#10022; Debug or optimize code
+              Debug or optimize code
             </button>
             <button type="button" class="suggestion-pill" data-prompt="Summarize a Computer Science topic clearly">
-              &#10022; Summarize CSE topic
+              Summarize CSE topic
             </button>
           </div>
         </section>

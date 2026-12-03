@@ -151,891 +151,6 @@ let recognitionInstance = null;
 let activeAbortController = null;
 
 /* ============================================================
-   1. GLOW CURSOR BACKGROUND (WEBGL2 + 2D FALLBACK)
-   ============================================================ */
-const GC_VERTEX = `#version 300 es
-in vec2 aPosition;
-uniform vec2 uTexel;
-out vec2 vUv, vL, vR, vT, vB;
-void main() {
-  vUv = aPosition * 0.5 + 0.5;
-  vL = vUv - vec2(uTexel.x, 0.0);
-  vR = vUv + vec2(uTexel.x, 0.0);
-  vT = vUv + vec2(0.0, uTexel.y);
-  vB = vUv - vec2(0.0, uTexel.y);
-  gl_Position = vec4(aPosition, 0.0, 1.0);
-}`;
-
-const GC_HEAD = `#version 300 es
-precision highp float;
-precision highp sampler2D;
-in vec2 vUv, vL, vR, vT, vB;
-out vec4 outColor;
-`;
-
-const GC_SPLAT = `${GC_HEAD}
-uniform sampler2D uTarget;
-uniform float uAspect, uRadius, uWide, uMode, uStrength;
-uniform vec2 uA, uB;
-uniform vec3 uValue;
-float erfApprox(float x) {
-  float x2 = x * x;
-  float a = 0.147;
-  return sign(x) * sqrt(1.0 - exp(-x2 * (1.2732395 + a * x2) / (1.0 + a * x2)));
-}
-float sweepLine(float along, float lengthVal, float across, float radius) {
-  return exp(-across * across / (radius * radius)) * 0.5 * (erfApprox(along / radius) - erfApprox((along - lengthVal) / radius));
-}
-void main() {
-  vec2 p = vec2(vUv.x * uAspect, vUv.y);
-  vec2 a = vec2(uA.x * uAspect, uA.y);
-  vec2 ab = vec2(uB.x * uAspect, uB.y) - a;
-  float len = length(ab);
-  vec2 dir = len > 1e-6 ? ab / len : vec2(1.0, 0.0);
-  vec2 ap = p - a;
-  vec3 base = texture(uTarget, vUv).xyz;
-  if (uMode > 1.5) {
-    float along = dot(ap, dir);
-    float across = dot(ap, vec2(-dir.y, dir.x));
-    if (uMode > 2.5) {
-      outColor = vec4(mix(base, uValue, sweepLine(along, len, across, uRadius) * uStrength), 1.0);
-      return;
-    }
-    outColor = vec4(base + vec3(uValue.xy * sweepLine(along, len, across, uRadius), uValue.z * sweepLine(along, len, across, uWide)), 1.0);
-    return;
-  }
-  float h = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
-  vec2 d = ap - ab * h;
-  float r2 = dot(d, d);
-  float falloff = exp(-r2 / (uRadius * uRadius));
-  float wide = exp(-r2 / (uWide * uWide));
-  vec3 result = uMode > 0.5 ? mix(base, uValue, falloff * uStrength) : base + vec3(uValue.xy * falloff, uValue.z * wide);
-  outColor = vec4(result, 1.0);
-}`;
-
-const GC_ADVECT = `${GC_HEAD}
-uniform sampler2D uVelocity, uSource;
-uniform vec2 uVelocityTexel;
-uniform float uDt;
-uniform vec4 uDecay;
-void main() {
-  vec2 coord = vUv - uDt * texture(uVelocity, vUv).xy * uVelocityTexel;
-  outColor = texture(uSource, coord) * uDecay;
-}`;
-
-const GC_MACCORMACK = `${GC_HEAD}
-uniform sampler2D uVelocity, uSource, uForward, uBack;
-uniform vec2 uVelocityTexel, uSourceTexel;
-uniform float uDt;
-uniform vec4 uDecay;
-void main() {
-  vec2 coord = vUv - uDt * texture(uVelocity, vUv).xy * uVelocityTexel;
-  vec4 corrected = texture(uForward, vUv) + 0.5 * (texture(uSource, vUv) - texture(uBack, vUv));
-  vec2 base = (floor(coord / uSourceTexel - 0.5) + 0.5) * uSourceTexel;
-  vec4 a = texture(uSource, base);
-  vec4 b = texture(uSource, base + vec2(uSourceTexel.x, 0.0));
-  vec4 c = texture(uSource, base + vec2(0.0, uSourceTexel.y));
-  vec4 d = texture(uSource, base + uSourceTexel);
-  outColor = clamp(corrected, min(min(a, b), min(c, d)), max(max(a, b), max(c, d))) * uDecay;
-}`;
-
-const GC_DIVERGENCE = `${GC_HEAD}
-uniform sampler2D uVelocity;
-void main() {
-  float left = texture(uVelocity, vL).x;
-  float right = texture(uVelocity, vR).x;
-  float top = texture(uVelocity, vT).y;
-  float bottom = texture(uVelocity, vB).y;
-  vec2 center = texture(uVelocity, vUv).xy;
-  if (vL.x < 0.0) left = -center.x;
-  if (vR.x > 1.0) right = -center.x;
-  if (vT.y > 1.0) top = -center.y;
-  if (vB.y < 0.0) bottom = -center.y;
-  outColor = vec4(0.5 * (right - left + top - bottom), 0.0, 0.0, 1.0);
-}`;
-
-const GC_SCALE = `${GC_HEAD}
-uniform sampler2D uSource;
-uniform float uValue;
-void main() { outColor = texture(uSource, vUv) * uValue; }`;
-
-const GC_PRESSURE = `${GC_HEAD}
-uniform sampler2D uPressure, uDivergence;
-void main() {
-  float sum = texture(uPressure, vL).x + texture(uPressure, vR).x + texture(uPressure, vT).x + texture(uPressure, vB).x - texture(uDivergence, vUv).x;
-  outColor = vec4(sum * 0.25, 0.0, 0.0, 1.0);
-}`;
-
-const GC_GRADIENT = `${GC_HEAD}
-uniform sampler2D uPressure, uVelocity;
-void main() {
-  vec2 grad = vec2(texture(uPressure, vR).x - texture(uPressure, vL).x, texture(uPressure, vT).x - texture(uPressure, vB).x);
-  outColor = vec4(texture(uVelocity, vUv).xy - grad, 0.0, 1.0);
-}`;
-
-const GC_SHADE = `
-uniform vec3 uColor, uSecondary;
-uniform float uIntensity, uHotspot;
-vec3 shadeDye(vec3 dye) {
-  float energy = max(dye.x, 0.0);
-  float heat = clamp(dye.y, 0.0, energy);
-  float gas = max(dye.z, 0.0);
-  float fresh = heat / max(energy, 0.0001);
-  vec3 tint = mix(uSecondary, uColor, fresh);
-  return (tint * energy + uSecondary * gas + vec3(heat * heat * 0.3 * uHotspot)) * uIntensity;
-}`;
-
-const GC_PREFILTER = `${GC_HEAD}${GC_SHADE}
-uniform sampler2D uDye;
-uniform vec2 uDyeTexel;
-void main() {
-  vec2 o = uDyeTexel * 0.5;
-  vec3 light = shadeDye(texture(uDye, vUv + vec2(-o.x, -o.y)).xyz)
-             + shadeDye(texture(uDye, vUv + vec2(o.x, -o.y)).xyz)
-             + shadeDye(texture(uDye, vUv + vec2(-o.x, o.y)).xyz)
-             + shadeDye(texture(uDye, vUv + vec2(o.x, o.y)).xyz);
-  outColor = vec4(light * 0.25, 1.0);
-}`;
-
-const GC_DOWN = `${GC_HEAD}
-uniform sampler2D uSource;
-uniform vec2 uSourceTexel;
-void main() {
-  vec2 o = uSourceTexel;
-  vec3 c = texture(uSource, vUv).rgb * 4.0
-         + texture(uSource, vUv + vec2(-o.x, -o.y)).rgb
-         + texture(uSource, vUv + vec2(o.x, -o.y)).rgb
-         + texture(uSource, vUv + vec2(-o.x, o.y)).rgb
-         + texture(uSource, vUv + vec2(o.x, o.y)).rgb;
-  outColor = vec4(c / 8.0, 1.0);
-}`;
-
-const GC_UP = `${GC_HEAD}
-uniform sampler2D uSource;
-uniform vec2 uSourceTexel;
-void main() {
-  vec2 o = uSourceTexel;
-  vec3 c = texture(uSource, vUv + vec2(-o.x * 2.0, 0.0)).rgb
-         + texture(uSource, vUv + vec2(o.x * 2.0, 0.0)).rgb
-         + texture(uSource, vUv + vec2(0.0, -o.y * 2.0)).rgb
-         + texture(uSource, vUv + vec2(0.0, o.y * 2.0)).rgb
-         + (texture(uSource, vUv + vec2(-o.x, -o.y)).rgb
-          + texture(uSource, vUv + vec2(o.x, -o.y)).rgb
-          + texture(uSource, vUv + vec2(-o.x, o.y)).rgb
-          + texture(uSource, vUv + vec2(o.x, o.y)).rgb) * 2.0;
-  outColor = vec4(c / 12.0, 1.0);
-}`;
-
-const GC_DISPLAY = `${GC_HEAD}${GC_SHADE}
-uniform sampler2D uDye, uBloom;
-uniform float uGlow, uGrain, uTime;
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-void main() {
-  vec3 dye = texture(uDye, vUv).xyz;
-  vec3 light = shadeDye(dye);
-  vec3 bloom = texture(uBloom, vUv).rgb * uGlow;
-  float edge = smoothstep(0.0, 0.02, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y)));
-  float grain = 1.0 + (hash21(gl_FragCoord.xy + fract(uTime * 13.7) * 97.0) - 0.5) * uGrain * 2.0;
-  vec3 color = (1.0 - exp(-(light + bloom) * grain)) * edge;
-  outColor = vec4(color, max(color.r, max(color.g, color.b)));
-}`;
-
-const GC_QUALITY = {
-  low: { sim: 96, dye: 384 },
-  medium: { sim: 128, dye: 576 },
-  high: { sim: 160, dye: 768 }
-};
-
-function mountGlowCursor2DFallback(container, canvas) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return () => {};
-  const trail = [];
-  let raf = 0;
-
-  const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.max(1, Math.round(container.clientWidth * dpr));
-    canvas.height = Math.max(1, Math.round(container.clientHeight * dpr));
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  };
-
-  const addPoint = (x, y, burst = false) => {
-    const now = performance.now();
-    trail.push({ x, y, born: now, radius: burst ? 95 : 55 });
-    if (trail.length > 48) trail.shift();
-    if (!raf) raf = requestAnimationFrame(render);
-  };
-
-  function render(now) {
-    raf = 0;
-    ctx.clearRect(0, 0, container.clientWidth, container.clientHeight);
-    for (let i = trail.length - 1; i >= 0; i--) {
-      const p = trail[i];
-      const age = (now - p.born) / 1000;
-      if (age > 1.2) {
-        trail.splice(i, 1);
-        continue;
-      }
-      const alpha = (1 - age / 1.2) * 0.45;
-      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.radius * (1 + age * 0.5));
-      g.addColorStop(0, `rgba(56, 189, 248, ${alpha})`);
-      g.addColorStop(0.5, `rgba(129, 140, 248, ${alpha * 0.45})`);
-      g.addColorStop(1, "rgba(0, 0, 0, 0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius * (1 + age * 0.5), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (trail.length) raf = requestAnimationFrame(render);
-  }
-
-  const onMove = e => addPoint(e.clientX, e.clientY, false);
-  const onDown = e => addPoint(e.clientX, e.clientY, true);
-  const onTouch = e => {
-    if (e.touches?.length) addPoint(e.touches[0].clientX, e.touches[0].clientY, e.type === "touchstart");
-  };
-
-  window.addEventListener("resize", resize);
-  window.addEventListener("pointermove", onMove, { passive: true });
-  window.addEventListener("pointerdown", onDown, { passive: true });
-  window.addEventListener("touchmove", onTouch, { passive: true });
-  window.addEventListener("touchstart", onTouch, { passive: true });
-  resize();
-
-  return () => {
-    cancelAnimationFrame(raf);
-    window.removeEventListener("resize", resize);
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerdown", onDown);
-    window.removeEventListener("touchmove", onTouch);
-    window.removeEventListener("touchstart", onTouch);
-    canvas.remove();
-  };
-}
-
-function mountGlowCursor(container, opts = {}) {
-  if (!container) return () => {};
-  const canvas = document.createElement("canvas");
-  canvas.className = "glow-cursor__canvas";
-  canvas.style.mixBlendMode = opts.blendMode ?? "screen";
-  canvas.setAttribute("aria-hidden", "true");
-  container.appendChild(canvas);
-
-  let fallbackCleanup = null;
-  const gl = canvas.getContext("webgl2", {
-    alpha: true,
-    premultipliedAlpha: true,
-    antialias: false,
-    depth: false,
-    stencil: false
-  });
-  if (!gl || !gl.getExtension("EXT_color_buffer_float")) {
-    return mountGlowCursor2DFallback(container, canvas);
-  }
-
-  const onContextLost = e => {
-    e.preventDefault();
-    cancelAnimationFrame(rafId);
-    lastNow = 0;
-    if (!fallbackCleanup) {
-      fallbackCleanup = mountGlowCursor2DFallback(container, canvas);
-    }
-  };
-  canvas.addEventListener("webglcontextlost", onContextLost, false);
-
-  const vs = safeCreateShader(gl, gl.VERTEX_SHADER, GC_VERTEX);
-  if (!vs) return mountGlowCursor2DFallback(container, canvas);
-
-  const buildPass = fragSrc => {
-    const fs = safeCreateShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-    const prog = gl.createProgram();
-    if (!fs || !prog) return null;
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.bindAttribLocation(prog, 0, "aPosition");
-    gl.linkProgram(prog);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      return null;
-    }
-    const uniforms = {};
-    const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < count; i++) {
-      const info = gl.getActiveUniform(prog, i);
-      if (info) uniforms[info.name] = gl.getUniformLocation(prog, info.name);
-    }
-    return { program: prog, uniforms };
-  };
-
-  const passes = {
-    splat: buildPass(GC_SPLAT),
-    advect: buildPass(GC_ADVECT),
-    maccormack: buildPass(GC_MACCORMACK),
-    divergence: buildPass(GC_DIVERGENCE),
-    scale: buildPass(GC_SCALE),
-    pressure: buildPass(GC_PRESSURE),
-    gradient: buildPass(GC_GRADIENT),
-    prefilter: buildPass(GC_PREFILTER),
-    down: buildPass(GC_DOWN),
-    up: buildPass(GC_UP),
-    display: buildPass(GC_DISPLAY)
-  };
-  if (Object.values(passes).some(p => !p)) {
-    return mountGlowCursor2DFallback(container, canvas);
-  }
-
-  const vao = gl.createVertexArray();
-  const vbo = gl.createBuffer();
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
-  const probe = document.createElement("canvas");
-  probe.width = 1;
-  probe.height = 1;
-  const probeCtx = probe.getContext("2d", { willReadFrequently: true });
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-
-  const settings = {
-    color: String(opts.color ?? "#38bdf8"),
-    secondaryColor: opts.secondaryColor ? String(opts.secondaryColor) : "#818cf8",
-    intensity: Math.max(0, opts.intensity ?? 1.5),
-    trailWidth: clampNum(opts.trailWidth ?? 5, 0.5, 40),
-    linger: clampNum(opts.linger ?? 1.6, 0.1, 10),
-    glow: Math.max(0, opts.glow ?? 1.4),
-    hotspot: Math.max(0, opts.hotspot ?? 0.95),
-    followSpeed: clampNum(opts.followSpeed ?? 0.78, 0, 1),
-    grain: Math.max(0, opts.grain ?? 0),
-    clickBurst: opts.clickBurst ?? true,
-    quality: GC_QUALITY[opts.quality] ? opts.quality : "high",
-    maxDevicePixelRatio: opts.maxDevicePixelRatio ?? 2,
-    enabled: opts.enabled ?? true
-  };
-
-  const sim = {
-    width: 1,
-    height: 1,
-    ratio: 1,
-    colorKey: "",
-    color: [0.22, 0.74, 0.97],
-    secondary: [0.5, 0.55, 0.97],
-    pointer: { x: 0, y: 0, inside: false },
-    emitter: { x: 0, y: 0, vx: 0, vy: 0, px: 0, py: 0 },
-    ready: false,
-    bursts: [],
-    active: -Infinity,
-    time: 0,
-    allocated: "",
-    targets: null
-  };
-
-  let rafId = 0;
-  let lastNow = 0;
-  let alive = true;
-  let visible = true;
-  let resizePending = false;
-
-  const toRgb = (value, fallback) => {
-    if (!probeCtx || !value) return fallback;
-    probeCtx.clearRect(0, 0, 1, 1);
-    probeCtx.fillStyle = "#000000";
-    probeCtx.fillStyle = value;
-    probeCtx.fillRect(0, 0, 1, 1);
-    const [r, g, b] = probeCtx.getImageData(0, 0, 1, 1).data;
-    return [r / 255, g / 255, b / 255];
-  };
-
-  const resolveColors = () => {
-    const key = `${settings.color}|${settings.secondaryColor}`;
-    if (key === sim.colorKey) return;
-    sim.colorKey = key;
-    sim.color = toRgb(settings.color, [0.22, 0.74, 0.97]);
-    sim.secondary = toRgb(settings.secondaryColor, sim.color);
-  };
-
-  const createTarget = (w, h, internalFormat, format, filter) => {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, w, h, 0, format, gl.HALF_FLOAT, null);
-    const fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.viewport(0, 0, w, h);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    return { texture: tex, fbo, width: w, height: h, texel: [1 / w, 1 / h] };
-  };
-
-  const createPair = (w, h, internalFormat, format, filter) => {
-    let read = createTarget(w, h, internalFormat, format, filter);
-    let write = createTarget(w, h, internalFormat, format, filter);
-    return {
-      get read() { return read; },
-      get write() { return write; },
-      swap() { const tmp = read; read = write; write = tmp; },
-      targets() { return [read, write]; }
-    };
-  };
-
-  const release = () => {
-    if (!sim.targets) return;
-    [
-      ...sim.targets.velocity.targets(),
-      ...sim.targets.dye.targets(),
-      ...sim.targets.pressure.targets(),
-      sim.targets.divergence,
-      sim.targets.forward,
-      sim.targets.back,
-      ...sim.targets.bloom
-    ].forEach(t => {
-      gl.deleteTexture(t.texture);
-      gl.deleteFramebuffer(t.fbo);
-    });
-    sim.targets = null;
-  };
-
-  const clearTargets = () => {
-    if (!sim.targets) return;
-    gl.clearColor(0, 0, 0, 0);
-    [...sim.targets.velocity.targets(), ...sim.targets.dye.targets(), ...sim.targets.pressure.targets()].forEach(t => {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-    });
-  };
-
-  const allocate = () => {
-    const key = `${settings.quality}|${sim.width}|${sim.height}|${canvas.width}|${canvas.height}`;
-    if (key === sim.allocated && sim.targets) return;
-    release();
-    sim.allocated = key;
-    const preset = GC_QUALITY[settings.quality];
-    const aspect = sim.width / sim.height;
-    const dims = base => (aspect >= 1 ? [Math.round(base * aspect), base] : [base, Math.round(base / aspect)]);
-    const [simW, simH] = dims(preset.sim);
-    let [dyeW, dyeH] = dims(preset.dye);
-    const shrink = Math.min(1, canvas.width / dyeW, canvas.height / dyeH);
-    dyeW = Math.max(2, Math.round(dyeW * shrink));
-    dyeH = Math.max(2, Math.round(dyeH * shrink));
-    const bloom = [];
-    let bw = dyeW >> 1;
-    let bh = dyeH >> 1;
-    for (let i = 0; i < 5; i++) {
-      bloom.push(createTarget(Math.max(1, bw), Math.max(1, bh), gl.RGBA16F, gl.RGBA, gl.LINEAR));
-      bw >>= 1;
-      bh >>= 1;
-    }
-    sim.targets = {
-      velocity: createPair(simW, simH, gl.RG16F, gl.RG, gl.LINEAR),
-      dye: createPair(dyeW, dyeH, gl.RGBA16F, gl.RGBA, gl.LINEAR),
-      forward: createTarget(dyeW, dyeH, gl.RGBA16F, gl.RGBA, gl.LINEAR),
-      back: createTarget(dyeW, dyeH, gl.RGBA16F, gl.RGBA, gl.LINEAR),
-      pressure: createPair(simW, simH, gl.R16F, gl.RED, gl.NEAREST),
-      divergence: createTarget(simW, simH, gl.R16F, gl.RED, gl.NEAREST),
-      bloom
-    };
-  };
-
-  const applyResize = () => {
-    const w = Math.max(1, container.clientWidth);
-    const h = Math.max(1, container.clientHeight);
-    const ratio = Math.min(window.devicePixelRatio || 1, Math.max(0.5, settings.maxDevicePixelRatio));
-    const pw = Math.max(1, Math.round(w * ratio));
-    const ph = Math.max(1, Math.round(h * ratio));
-    if (canvas.width !== pw || canvas.height !== ph) {
-      canvas.width = pw;
-      canvas.height = ph;
-    }
-    sim.width = w;
-    sim.height = h;
-    sim.ratio = ratio;
-    allocate();
-  };
-
-  const drawPass = target => {
-    if (target) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
-      gl.viewport(0, 0, target.width, target.height);
-    } else {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-    }
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-  };
-
-  const usePass = (pass, texel) => {
-    gl.useProgram(pass.program);
-    if (pass.uniforms.uTexel) gl.uniform2f(pass.uniforms.uTexel, texel[0], texel[1]);
-    return pass.uniforms;
-  };
-
-  const bindTex = (unit, target) => {
-    gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, target.texture);
-    return unit;
-  };
-
-  const splatStroke = (pair, ax, ay, bx, by, radius, value, mode, strength, wide = radius) => {
-    const u = usePass(passes.splat, pair.read.texel);
-    gl.uniform1i(u.uTarget, bindTex(0, pair.read));
-    gl.uniform1f(u.uAspect, sim.width / sim.height);
-    gl.uniform2f(u.uA, ax / sim.width, 1 - ay / sim.height);
-    gl.uniform2f(u.uB, bx / sim.width, 1 - by / sim.height);
-    gl.uniform1f(u.uRadius, radius / sim.height);
-    gl.uniform1f(u.uWide, wide / sim.height);
-    gl.uniform3f(u.uValue, value[0], value[1], value[2]);
-    gl.uniform1f(u.uMode, mode);
-    gl.uniform1f(u.uStrength, strength);
-    drawPass(pair.write);
-    pair.swap();
-  };
-
-  const toVelGrid = (vx, vy) => {
-    const { velocity } = sim.targets;
-    return [(vx * velocity.read.width) / sim.width, (-vy * velocity.read.height) / sim.height];
-  };
-
-  const getRadius = () => Math.max(settings.trailWidth * 0.7, (sim.height / sim.targets.dye.read.height) * 1.2);
-
-  const emitTrail = (dt, now) => {
-    const { emitter, pointer } = sim;
-    const { velocity, dye } = sim.targets;
-    emitter.px = emitter.x;
-    emitter.py = emitter.y;
-    if (reduce || settings.followSpeed >= 1) {
-      emitter.x = pointer.x;
-      emitter.y = pointer.y;
-    } else {
-      const omega = 14 + settings.followSpeed * 55;
-      const steps = Math.max(1, Math.ceil(dt / 0.004));
-      const h = dt / steps;
-      for (let k = 0; k < steps; k++) {
-        emitter.vx += (omega * omega * (pointer.x - emitter.x) - 2 * omega * emitter.vx) * h;
-        emitter.vy += (omega * omega * (pointer.y - emitter.y) - 2 * omega * emitter.vy) * h;
-        emitter.x += emitter.vx * h;
-        emitter.y += emitter.vy * h;
-      }
-    }
-    const dx = emitter.x - emitter.px;
-    const dy = emitter.y - emitter.py;
-    if (Math.hypot(dx, dy) < 0.05 || !settings.enabled) return;
-    const radius = getRadius();
-    if (!reduce) {
-      const vg = toVelGrid(dx / Math.max(dt, 1e-3), dy / Math.max(dt, 1e-3));
-      splatStroke(velocity, emitter.px, emitter.py, emitter.x, emitter.y, radius * 4.2 + 20, [vg[0], vg[1], 0], 3, 0.55);
-    }
-    splatStroke(dye, emitter.px, emitter.py, emitter.x, emitter.y, radius, [6.5, 6.5, 0.85], 2, 1, radius * 5.8 + 8);
-    sim.active = now;
-  };
-
-  const emitBurst = (x, y, now) => {
-    const { velocity, dye } = sim.targets;
-    const radius = getRadius();
-    const baseAngle = Math.random() * Math.PI * 2;
-    for (let k = 0; k < 6; k++) {
-      const ang = baseAngle + (k / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-      const cx = Math.cos(ang);
-      const cy = Math.sin(ang);
-      const reach = 22 + Math.random() * 16;
-      const ax = x + cx * 3;
-      const ay = y + cy * 3;
-      const bx = x + cx * reach;
-      const by = y + cy * reach;
-      if (!reduce) {
-        const vg = toVelGrid(Math.cos(ang + 0.6) * 800, Math.sin(ang + 0.6) * 800);
-        splatStroke(velocity, ax, ay, bx, by, 20, [vg[0], vg[1], 0], 1, 0.9);
-      }
-      splatStroke(dye, ax, ay, bx, by, radius * 1.15, [2.6, 2.6, 0.35], 0, 1, radius * 5.5 + 8);
-    }
-    splatStroke(dye, x, y, x + 0.01, y, radius * 2.4, [2.0, 2.0, 0.45], 0, 1, radius * 7.5 + 10);
-    sim.active = now;
-  };
-
-  const stepFluid = dt => {
-    const { velocity, dye, pressure, divergence, forward, back } = sim.targets;
-    if (!reduce) {
-      let u = usePass(passes.divergence, velocity.read.texel);
-      gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-      drawPass(divergence);
-
-      u = usePass(passes.scale, pressure.read.texel);
-      gl.uniform1i(u.uSource, bindTex(0, pressure.read));
-      gl.uniform1f(u.uValue, 0.8);
-      drawPass(pressure.write);
-      pressure.swap();
-
-      u = usePass(passes.pressure, pressure.read.texel);
-      gl.uniform1i(u.uDivergence, bindTex(1, divergence));
-      for (let i = 0; i < 20; i++) {
-        gl.uniform1i(u.uPressure, bindTex(0, pressure.read));
-        drawPass(pressure.write);
-        pressure.swap();
-      }
-
-      u = usePass(passes.gradient, velocity.read.texel);
-      gl.uniform1i(u.uPressure, bindTex(0, pressure.read));
-      gl.uniform1i(u.uVelocity, bindTex(1, velocity.read));
-      drawPass(velocity.write);
-      velocity.swap();
-
-      u = usePass(passes.advect, velocity.read.texel);
-      gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-      gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-      gl.uniform1i(u.uSource, bindTex(0, velocity.read));
-      gl.uniform1f(u.uDt, dt);
-      const calm = Math.exp(-dt * 1.2);
-      gl.uniform4f(u.uDecay, calm, calm, 1, 1);
-      drawPass(velocity.write);
-      velocity.swap();
-    }
-
-    const decay = [
-      Math.exp((-dt * 4.6) / (settings.linger * 0.8)),
-      Math.exp((-dt * 4.6) / (settings.linger * 0.2)),
-      Math.exp((-dt * 4.6) / (settings.linger * 1.2)),
-      1
-    ];
-
-    if (reduce) {
-      const u = usePass(passes.advect, dye.read.texel);
-      gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-      gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-      gl.uniform1i(u.uSource, bindTex(1, dye.read));
-      gl.uniform1f(u.uDt, 0);
-      gl.uniform4f(u.uDecay, decay[0], decay[1], decay[2], decay[3]);
-      drawPass(dye.write);
-      dye.swap();
-      return;
-    }
-
-    let u = usePass(passes.advect, dye.read.texel);
-    gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-    gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-    gl.uniform1i(u.uSource, bindTex(1, dye.read));
-    gl.uniform1f(u.uDt, dt);
-    gl.uniform4f(u.uDecay, 1, 1, 1, 1);
-    drawPass(forward);
-
-    gl.uniform1i(u.uSource, bindTex(1, forward));
-    gl.uniform1f(u.uDt, -dt);
-    drawPass(back);
-
-    u = usePass(passes.maccormack, dye.read.texel);
-    gl.uniform2f(u.uVelocityTexel, velocity.read.texel[0], velocity.read.texel[1]);
-    gl.uniform2f(u.uSourceTexel, dye.read.texel[0], dye.read.texel[1]);
-    gl.uniform1i(u.uVelocity, bindTex(0, velocity.read));
-    gl.uniform1i(u.uSource, bindTex(1, dye.read));
-    gl.uniform1i(u.uForward, bindTex(2, forward));
-    gl.uniform1i(u.uBack, bindTex(3, back));
-    gl.uniform1f(u.uDt, dt);
-    gl.uniform4f(u.uDecay, decay[0], decay[1], decay[2], decay[3]);
-    drawPass(dye.write);
-    dye.swap();
-  };
-
-  const applyShadeUniforms = u => {
-    gl.uniform3f(u.uColor, sim.color[0], sim.color[1], sim.color[2]);
-    gl.uniform3f(u.uSecondary, sim.secondary[0], sim.secondary[1], sim.secondary[2]);
-    gl.uniform1f(u.uIntensity, settings.intensity);
-    gl.uniform1f(u.uHotspot, settings.hotspot);
-  };
-
-  const renderGlow = () => {
-    const { dye, bloom } = sim.targets;
-    if (settings.glow > 0) {
-      let u = usePass(passes.prefilter, bloom[0].texel);
-      gl.uniform1i(u.uDye, bindTex(0, dye.read));
-      gl.uniform2f(u.uDyeTexel, dye.read.texel[0], dye.read.texel[1]);
-      applyShadeUniforms(u);
-      drawPass(bloom[0]);
-
-      u = usePass(passes.down, bloom[0].texel);
-      for (let i = 1; i < bloom.length; i++) {
-        gl.uniform1i(u.uSource, bindTex(0, bloom[i - 1]));
-        gl.uniform2f(u.uSourceTexel, bloom[i - 1].texel[0], bloom[i - 1].texel[1]);
-        drawPass(bloom[i]);
-      }
-
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE);
-      u = usePass(passes.up, bloom[0].texel);
-      for (let i = bloom.length - 1; i > 0; i--) {
-        gl.uniform1i(u.uSource, bindTex(0, bloom[i]));
-        gl.uniform2f(u.uSourceTexel, bloom[i].texel[0], bloom[i].texel[1]);
-        drawPass(bloom[i - 1]);
-      }
-      gl.disable(gl.BLEND);
-    }
-
-    const u = usePass(passes.display, [1 / canvas.width, 1 / canvas.height]);
-    gl.uniform1i(u.uDye, bindTex(0, dye.read));
-    gl.uniform1i(u.uBloom, bindTex(1, bloom[0]));
-    applyShadeUniforms(u);
-    gl.uniform1f(u.uGlow, settings.glow > 0 ? (settings.glow * 1.4) / 5 : 0);
-    gl.uniform1f(u.uGrain, settings.grain);
-    gl.uniform1f(u.uTime, sim.time);
-    drawPass(null);
-  };
-
-  const blankCanvas = () => {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-  };
-
-  const wake = () => {
-    if (!rafId && alive && visible && !document.hidden && !fallbackCleanup) {
-      rafId = requestAnimationFrame(frame);
-    }
-  };
-
-  function frame(now) {
-    rafId = 0;
-    if (resizePending) {
-      resizePending = false;
-      applyResize();
-    }
-    if (!alive || !visible || document.hidden || fallbackCleanup) return;
-    const dt = lastNow ? Math.min(1 / 30, (now - lastNow) / 1000) : 1 / 60;
-    lastNow = now;
-    sim.time += dt;
-    const wantedRatio = Math.min(window.devicePixelRatio || 1, Math.max(0.5, settings.maxDevicePixelRatio));
-    if (Math.abs(wantedRatio - sim.ratio) > 0.01) applyResize();
-    allocate();
-    resolveColors();
-    gl.bindVertexArray(vao);
-    gl.disable(gl.BLEND);
-
-    if (sim.ready) emitTrail(dt, now);
-    while (sim.bursts.length) {
-      const [bx, by] = sim.bursts.shift();
-      emitBurst(bx, by, now);
-    }
-    stepFluid(dt);
-    renderGlow();
-
-    const quiet = now - sim.active > settings.linger * 1200 + 900;
-    const resting = Math.hypot(sim.emitter.vx, sim.emitter.vy) < 1;
-    if (quiet && resting) {
-      clearTargets();
-      blankCanvas();
-      lastNow = 0;
-      return;
-    }
-    rafId = requestAnimationFrame(frame);
-  }
-
-  const updateTouchPosition = (clientX, clientY, isBurst = false) => {
-    if (fallbackCleanup) return;
-    const r = container.getBoundingClientRect();
-    const x = clientX - r.left;
-    const y = clientY - r.top;
-    if (x < 0 || y < 0 || x > r.width || y > r.height) return;
-    if (!sim.ready) {
-      sim.emitter.x = x;
-      sim.emitter.y = y;
-      sim.emitter.px = x;
-      sim.emitter.py = y;
-      sim.emitter.vx = 0;
-      sim.emitter.vy = 0;
-      sim.ready = true;
-    }
-    sim.pointer.x = x;
-    sim.pointer.y = y;
-    sim.pointer.inside = true;
-    if (isBurst && settings.clickBurst && settings.enabled) {
-      sim.bursts.push([x, y]);
-    }
-    wake();
-  };
-
-  const onPointerMove = e => {
-    if (!settings.enabled) return;
-    updateTouchPosition(e.clientX, e.clientY, false);
-  };
-
-  const onPointerDown = e => {
-    if (!settings.enabled) return;
-    updateTouchPosition(e.clientX, e.clientY, true);
-  };
-
-  const onTouchMove = e => {
-    if (!settings.enabled || !e.touches?.length) return;
-    const t = e.touches[0];
-    updateTouchPosition(t.clientX, t.clientY, false);
-  };
-
-  const onTouchStart = e => {
-    if (!settings.enabled || !e.touches?.length) return;
-    const t = e.touches[0];
-    updateTouchPosition(t.clientX, t.clientY, true);
-  };
-
-  const onVisibility = () => {
-    lastNow = 0;
-    wake();
-  };
-
-  const ro = new ResizeObserver(() => {
-    resizePending = true;
-    wake();
-  });
-  ro.observe(container);
-
-  const io = new IntersectionObserver(entries => {
-    visible = entries.some(en => en.isIntersecting);
-    if (visible) {
-      lastNow = 0;
-      wake();
-    }
-  });
-  io.observe(container);
-
-  window.addEventListener("pointermove", onPointerMove, { passive: true });
-  window.addEventListener("pointerdown", onPointerDown, { passive: true });
-  window.addEventListener("touchmove", onTouchMove, { passive: true });
-  window.addEventListener("touchstart", onTouchStart, { passive: true });
-  document.addEventListener("visibilitychange", onVisibility);
-
-  applyResize();
-  blankCanvas();
-
-  return () => {
-    alive = false;
-    cancelAnimationFrame(rafId);
-    ro.disconnect();
-    io.disconnect();
-    canvas.removeEventListener("webglcontextlost", onContextLost);
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerdown", onPointerDown);
-    window.removeEventListener("touchmove", onTouchMove);
-    window.removeEventListener("touchstart", onTouchStart);
-    document.removeEventListener("visibilitychange", onVisibility);
-    if (fallbackCleanup) {
-      fallbackCleanup();
-    } else {
-      release();
-      Object.values(passes).forEach(p => gl.deleteProgram(p.program));
-      gl.deleteShader(vs);
-      gl.deleteBuffer(vbo);
-      gl.deleteVertexArray(vao);
-      canvas.remove();
-    }
-  };
-}
-
-/* ============================================================
    2. METALLIC PAINT HERO LOGO
    ============================================================ */
 const MP_WORKING_SIZE = 512;
@@ -2293,6 +1408,7 @@ function createThoughtLineElement({
 
   return {
     element: root,
+    pushStep,
     getElapsed() {
       return Number(((performance.now() - startedAt) / 1000).toFixed(1));
     },
@@ -2333,25 +1449,16 @@ function createThoughtLineElement({
    ============================================================ */
 const PB_SOURCES = [
   { key: "files", name: "Photos & files", description: "Upload from this device", attach: true },
-  { key: "web", name: "Web search", description: "Live results", prefix: "Search and summarize: " },
-  { key: "docs", name: "Documents", description: "Specs, notes, briefs", prefix: "Analyze notes/specs for: " },
-  { key: "mail", name: "Mail", description: "Read and draft mail", prefix: "Draft a clear message about: " },
-  { key: "calendar", name: "Calendar", description: "Events and schedule", prefix: "Plan a schedule for: " }
+  { key: "web", name: "Web search", description: "Ground the reply in live results", prefix: "@web " }
 ];
-const PB_COMMANDS = [
-  { key: "summarize", name: "/summarize", description: "Digest the thread so far" },
-  { key: "compare", name: "/compare", description: "Two options side by side" },
-  { key: "draft", name: "/draft", description: "Write a first version" },
-  { key: "explain", name: "/explain", description: "A plain-language walkthrough" },
-  { key: "tasks", name: "/tasks", description: "Turn this into a to-do list" }
-];
+const PB_COMMANDS = [];
 function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   if (!mountEl) return null;
   mountEl.innerHTML = `
     <div class="prompt-bar" id="pbRoot">
       <div class="prompt-bar__menu" id="pbMenu" role="listbox" style="display:none;"></div>
       <div class="prompt-bar__field" id="pbField">
-        <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ sources, / commands)" aria-label="Prompt"></textarea>
+        <textarea class="prompt-bar__input" id="pbInput" rows="1" placeholder="Ask anything (@ for sources)" aria-label="Prompt"></textarea>
         <div class="prompt-bar__bar">
           <button type="button" class="prompt-bar__tool" id="pbPlusBtn" aria-label="Add files and sources" title="Sources & Files">+</button>
           <span class="prompt-bar__spacer"></span>
@@ -2498,7 +1605,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     autoResizeInput();
     updateSendState();
     const tok = !dismissed ? parseToken(pbInput.value) : null;
-    if (tok) renderMenu(tok.kind, tok.query);
+    if (tok && !(tok.kind === "slash" && !PB_COMMANDS.length)) renderMenu(tok.kind, tok.query);
     else if (menuKind === "at" || menuKind === "slash") closeMenu();
   });
 
@@ -2545,7 +1652,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
       listening = !!val;
       pbRoot.toggleAttribute("data-voice", listening);
       if (listening) closeMenu();
-      pbInput.placeholder = listening ? "Listening…" : "Ask anything (@ sources, / commands)";
+      pbInput.placeholder = listening ? "Listening…" : "Ask anything (@ for sources)";
     },
     appendText(txt) {
       pbInput.value = pbInput.value.trim() ? `${pbInput.value.trimEnd()} ${txt}` : txt;
@@ -2853,6 +1960,39 @@ async function initFirebaseSafely() {
   }
 }
 
+async function searchWeb(base, query, limit = 4) {
+  const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(query)}&limit=${limit}`, 12000);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {}
+    throw new Error(detail);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data?.results) ? data.results : [];
+  return list
+    .filter(r => r && r.url && r.title)
+    .slice(0, limit)
+    .map(r => ({
+      title: String(r.title).slice(0, 120),
+      url: String(r.url),
+      snippet: String(r.snippet || "").slice(0, 500),
+      domain: (() => {
+        try { return new URL(r.url).hostname.replace(/^www\./, ""); }
+        catch { return ""; }
+      })()
+    }));
+}
+
+function groundWithSources(prompt, sources) {
+  const block = sources
+    .map((s, i) => `[${i + 1}] ${s.title} (${s.domain || s.url})\n${s.snippet || "(no excerpt)"}\n${s.url}`)
+    .join("\n\n");
+  return `${prompt}\n\n--- Web search results ---\n${block}\n--- end of results ---`;
+}
+
 function fetchWithTimeout(url, ms = 5000) {
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
     return fetch(url, { signal: AbortSignal.timeout(ms) });
@@ -2937,130 +2077,21 @@ async function deployTunnelSignal() {
   return await connectTunnel(raw, { rewriteInput: true });
 }
 
-function attachHoldButton(btnEl, { holdTime = 700, releaseTime = 200, resetAfter = 1200, onComplete } = {}) {
-  if (!btnEl) return;
-  const TAP_MS = 240;
-  const HIT_PAD = 24;
-  const EASE_OUT = t => 1 - Math.pow(1 - t, 3);
-
-  let phase = "idle";
-  let inputKind = null;
-  let pointerId = null;
-  let startTime = 0;
-  let rect = null;
-  let rafId = 0;
-  let p = 0;
-  let completeTimer = 0;
-  let resetTimer = 0;
-
-  const measure = () => {
-    btnEl.style.setProperty("--hb-w", `${btnEl.offsetWidth}px`);
-    btnEl.style.setProperty("--hb-h", `${btnEl.offsetHeight}px`);
-  };
-  measure();
-  new ResizeObserver(measure).observe(btnEl);
-
-  const setPhase = (next, kind = null) => {
-    phase = next;
-    inputKind = kind;
-    btnEl.setAttribute("data-phase", next);
-    if (kind) btnEl.setAttribute("data-input", kind);
-    else btnEl.removeAttribute("data-input");
-  };
-
-  const clearTimers = () => {
-    clearTimeout(completeTimer);
-    clearTimeout(resetTimer);
-  };
-
-  const drive = (to, duration, ease, doneCb) => {
-    cancelAnimationFrame(rafId);
-    const from = p;
-    const t0 = performance.now();
-    const step = now => {
-      const t = duration > 0 ? Math.min(1, (now - t0) / duration) : 1;
-      p = from + (to - from) * ease(t);
-      btnEl.style.setProperty("--hb-p", p.toFixed(4));
-      if (t < 1) {
-        rafId = requestAnimationFrame(step);
-      } else {
-        rafId = 0;
-        doneCb?.();
-      }
-    };
-    rafId = requestAnimationFrame(step);
-  };
-
-  const finishHold = () => {
-    if (phase !== "holding") return;
-    clearTimers();
-    setPhase("done", inputKind);
-    drive(1, 80, EASE_OUT);
-    onComplete?.();
-    if (resetAfter > 0) {
-      resetTimer = setTimeout(() => {
-        setPhase("idle");
-        drive(0, releaseTime, EASE_OUT);
-      }, resetAfter);
-    }
-  };
-
-  const begin = kind => {
-    if (btnEl.disabled || phase !== "idle") return;
-    startTime = performance.now();
-    rect = btnEl.getBoundingClientRect();
-    setPhase("holding", kind);
-    drive(1, holdTime, t => t, finishHold);
-    completeTimer = setTimeout(finishHold, holdTime + 80);
-  };
-
-  const cancelOrTap = ({ drifted = false } = {}) => {
-    if (phase !== "holding") return;
-    clearTimers();
-    const heldMs = performance.now() - startTime;
-    if (!drifted && heldMs < TAP_MS) {
-      setPhase("done", inputKind);
-      drive(1, 120, EASE_OUT);
-      onComplete?.();
-      resetTimer = setTimeout(() => {
-        setPhase("idle");
-        drive(0, releaseTime, EASE_OUT);
-      }, resetAfter);
-      return;
-    }
-    setPhase("idle");
-    drive(0, releaseTime, EASE_OUT);
-  };
-
-  btnEl.addEventListener("pointerdown", e => {
-    if (e.button !== 0 || !e.isPrimary || pointerId !== null) return;
-    pointerId = e.pointerId;
-    try { btnEl.setPointerCapture(pointerId); } catch {}
-    begin("pointer");
+function attachSources(group, sources) {
+  if (!Array.isArray(sources) || !sources.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "msg-sources";
+  sources.forEach(s => {
+    const link = document.createElement("a");
+    link.className = "msg-source";
+    link.href = s.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = s.domain || s.title || "source";
+    link.title = s.title || s.url;
+    wrap.appendChild(link);
   });
-
-  const releasePointer = (e, drifted = false) => {
-    if (e.pointerId !== pointerId) return;
-    pointerId = null;
-    try {
-      if (btnEl.hasPointerCapture(e.pointerId)) btnEl.releasePointerCapture(e.pointerId);
-    } catch {}
-    cancelOrTap({ drifted });
-  };
-
-  btnEl.addEventListener("pointermove", e => {
-    if (e.pointerId !== pointerId || !rect) return;
-    const out =
-      e.clientX < rect.left - HIT_PAD ||
-      e.clientX > rect.right + HIT_PAD ||
-      e.clientY < rect.top - HIT_PAD ||
-      e.clientY > rect.bottom + HIT_PAD;
-    if (out) releasePointer(e, true);
-  });
-
-  btnEl.addEventListener("pointerup", e => releasePointer(e, false));
-  btnEl.addEventListener("pointercancel", e => releasePointer(e, true));
-  btnEl.addEventListener("lostpointercapture", e => releasePointer(e, true));
+  group.appendChild(wrap);
 }
 
 function renderHistory() {
@@ -3134,6 +2165,8 @@ function renderMessages() {
     bubble.innerHTML = formatted.html;
     attachCopyHandlers(bubble, formatted.rawCodeBlocks);
     group.appendChild(bubble);
+
+    if (m.role === "assistant") attachSources(group, m.sources);
 
     if (m.role === "assistant" && idx === sess.messages.length - 1) {
       const footer = document.createElement("div");
@@ -3248,9 +2281,16 @@ async function retryLastMessage() {
 }
 
 async function sendMessage(rawText, meta = {}, payloadOverride = null) {
-  const trimmed = (rawText || "").trim();
+  const raw = (rawText || "").trim();
+  const wantsWeb = /^@web\b\s*/i.test(raw);
+  const trimmed = wantsWeb ? raw.replace(/^@web\b\s*/i, "").trim() : raw;
+  const webQuery = wantsWeb ? trimmed : "";
   const file = appState.attachedFile;
   const sess = getActiveSession();
+  if (wantsWeb && !trimmed) {
+    showNotice("Add what you want to search for");
+    return;
+  }
   if ((!trimmed && !file && !payloadOverride) || appState.isGenerating || !sess) return;
 
   const userPrompt = trimmed || `Analyze this attached file (${file.name}).`;
@@ -3313,9 +2353,21 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   let accumulatedReply = "";
   let serverLatency = null;
 
+  let sources = [];
   try {
     const base = normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
     if (!base) throw new Error("No tunnel URL connected");
+
+    if (wantsWeb) {
+      thought.pushStep(`Searching the web for “${webQuery}”`);
+      try {
+        sources = await searchWeb(base, webQuery);
+        thought.pushStep(sources.length ? `Read ${sources.length} results` : "Search returned nothing");
+        if (sources.length) payloadContent = groundWithSources(payloadContent, sources);
+      } catch (err) {
+        thought.pushStep(`Search unavailable (${err.message})`);
+      }
+    }
 
     const apiMessages = sess.messages.map((m, i) => ({
       role: m.role,
@@ -3389,7 +2441,8 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
       role: "assistant",
       content: accumulatedReply || "(Empty response)",
       meta: `${finalElapsed.toFixed(1)}s`,
-      thought: { elapsedSec: finalElapsed }
+      thought: { elapsedSec: finalElapsed },
+      sources: sources.length ? sources : undefined
     });
     await persistSession(sess);
   } catch (err) {
@@ -3398,7 +2451,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
     const isAborted = err.name === "AbortError";
     const fallbackMsg = isAborted
       ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Stopped response.")
-      : `Couldn't reach the backend (${err.message}). Check your Colab tunnel URL in the sidebar and hold Deploy.`;
+      : `Couldn't reach the backend (${err.message}). Check your Colab tunnel URL in the sidebar and click Connect.`;
 
     sess.messages.push({
       role: "assistant",
@@ -3453,14 +2506,19 @@ function bindEvents() {
     }
   });
 
-  attachHoldButton($("deployTunnelBtn"), {
-    holdTime: 700,
-    releaseTime: 200,
-    resetAfter: 1200,
-    onComplete: () => {
-      deployTunnelSignal();
-    }
-  });
+  if ($("deployTunnelBtn")) {
+    $("deployTunnelBtn").onclick = async () => {
+      const btn = $("deployTunnelBtn");
+      btn.disabled = true;
+      btn.textContent = "Connecting…";
+      try {
+        const ok = await deployTunnelSignal();
+        btn.textContent = ok ? "Connected" : "Connect";
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
 
   document.querySelectorAll(".suggestion-pill").forEach(pill => {
     pill.onclick = () => sendMessage(pill.dataset.prompt, promptBarApi?.getCurrentMeta() || {});
@@ -3554,24 +2612,6 @@ function init() {
     });
   } catch (err) {
     console.warn("VoicePill skipped:", err);
-  }
-
-  try {
-    mountGlowCursor($("glowCursorMount"), {
-      color: "#38bdf8",
-      secondaryColor: "#818cf8",
-      intensity: 1.5,
-      trailWidth: 5,
-      linger: 1.6,
-      glow: 1.4,
-      hotspot: 0.95,
-      followSpeed: 0.78,
-      grain: 0,
-      clickBurst: true,
-      quality: "high"
-    });
-  } catch (err) {
-    console.warn("GlowCursor skipped:", err);
   }
 
   try {

@@ -53,32 +53,16 @@ body {
 }
 
 /* ============================================================
-   GLOW CURSOR BACKGROUND
+   ADAPTIVE APP SHELL
    ============================================================ */
-.glow-cursor {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-}
-
-.glow-cursor.bg-glow {
-  position: fixed;
-  inset: 0;
+.app-shell {
   width: 100vw;
   height: 100dvh;
-  z-index: 0;
-  pointer-events: none;
-}
-
-.glow-cursor__canvas {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  user-select: none;
+  background: var(--shell-bg);
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  z-index: 1;
 }
 
 .deploy-action-row {
@@ -88,277 +72,30 @@ body {
   width: 100%;
 }
 
-.deploy-hold-btn {
+.btn-connect {
   width: 100%;
-}
-
-/* ============================================================
-   HOLD DEPLOY BUTTON
-   ============================================================ */
-.hold-button {
-  --hb-radius: 14px;
-  --hb-bg: #27272a;
-  --hb-fill: #5227ff;
-  --hb-text: #f5f5f5;
-  --hb-fill-text: #ffffff;
-  --hb-hold: 2000ms;
-  --hb-release: 200ms;
-  --hb-press: 0.97;
-  --hb-wave: 6px;
-  --hb-w: 0px;
-  --hb-h: 0px;
-  --hb-cycles: 2;
-  --hb-p: 0;
-  --hb-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --hb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --hb-glow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 32px -6px color-mix(in srgb, var(--hb-fill) 70%, transparent);
-
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  isolation: isolate;
-  margin: 0;
-  border: 0;
-  border-radius: var(--hb-radius);
-  background: var(--hb-bg);
-  color: var(--hb-text);
-  font-family: inherit;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline-bright);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--sky-ice);
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  line-height: 1;
-  box-shadow: var(--hb-shadow);
   cursor: pointer;
-  outline: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  touch-action: manipulation;
-  transition:
-    transform 160ms var(--hb-ease-out),
-    background-color 160ms ease,
-    box-shadow var(--hb-release) var(--hb-ease-out);
+  transition: background 0.18s ease, color 0.18s ease;
 }
-
-.hold-button--sm {
-  height: 34px;
-  padding: 0 14px;
-  font-size: 12.5px;
+.btn-connect:hover:not(:disabled) {
+  background: var(--sky-bright);
+  color: #041022;
 }
-
-@media (hover: hover) and (pointer: fine) {
-  .hold-button:not(:disabled):hover {
-    background: color-mix(in srgb, var(--hb-bg) 90%, #fff);
-  }
-}
-
-.hold-button[data-phase='holding'][data-input='pointer'] {
-  transform: scale(var(--hb-press));
-}
-
-.hold-button[data-glow='true'][data-phase='holding'],
-.hold-button[data-glow='true'][data-phase='done'] {
-  box-shadow: var(--hb-glow);
-}
-
-.hold-button[data-glow='true'][data-phase='holding'] {
-  transition:
-    transform 160ms var(--hb-ease-out),
-    background-color 160ms ease,
-    box-shadow var(--hb-hold) linear;
-}
-
-.hold-button:focus-visible {
-  outline: 2px solid var(--hb-fill);
-  outline-offset: 3px;
-}
-
-.hold-button:disabled {
-  opacity: 0.5;
+.btn-connect:disabled {
+  opacity: 0.6;
   cursor: default;
-  pointer-events: none;
 }
-
-.hold-button__pulse {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: var(--hb-radius);
-  pointer-events: none;
-  opacity: 0;
-}
-
-.hold-button[data-glow='true'][data-phase='done'] .hold-button__pulse {
-  animation: hb-pulse 600ms var(--hb-ease-out) forwards;
-}
-
-@keyframes hb-pulse {
-  from {
-    opacity: 1;
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--hb-fill) 55%, transparent);
-  }
-  to {
-    opacity: 0;
-    box-shadow: 0 0 0 14px color-mix(in srgb, var(--hb-fill) 0%, transparent);
-  }
-}
-
-.hold-button__label {
-  position: relative;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-}
-
-.hold-button__label > span {
-  grid-area: 1 / 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-  transition:
-    opacity 200ms ease,
-    filter 200ms ease;
-}
-
-.hold-button__done {
-  opacity: 0;
-}
-
-.hold-button[data-phase='done'] .hold-button__idle {
-  opacity: 0;
-}
-
-.hold-button[data-phase='done'] .hold-button__done {
-  opacity: 1;
-}
-
-.hold-button__clip {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  clip-path: inset(0 round var(--hb-radius));
-  pointer-events: none;
-}
-
-.hold-button__fill {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: var(--hb-fill);
-  color: var(--hb-fill-text);
-  clip-path: inset(
-    0 calc((1 - var(--hb-p)) * (100% + 0.75 * var(--hb-wave)) - var(--hb-p) * 0.25 * var(--hb-wave)) 0 0
-  );
-}
-
-.hold-button__crest {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: var(--hb-fill);
-  color: var(--hb-fill-text);
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='200' viewBox='0 0 20 200' preserveAspectRatio='none'%3E%3Cpath d='M0 0H10C18 8 18 25.3 10 33.3S2 58.7 10 66.7S18 92 10 100S2 125.3 10 133.3S18 158.7 10 166.7S2 192 10 200H0Z'/%3E%3C/svg%3E");
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='200' viewBox='0 0 20 200' preserveAspectRatio='none'%3E%3Cpath d='M0 0H10C18 8 18 25.3 10 33.3S2 58.7 10 66.7S18 92 10 100S2 125.3 10 133.3S18 158.7 10 166.7S2 192 10 200H0Z'/%3E%3C/svg%3E");
-  -webkit-mask-repeat: repeat-y;
-  mask-repeat: repeat-y;
-  -webkit-mask-size: var(--hb-wave) calc(var(--hb-h) * 2);
-  mask-size: var(--hb-wave) calc(var(--hb-h) * 2);
-  -webkit-mask-position-x: calc(-1 * var(--hb-wave) + var(--hb-p) * (var(--hb-w) + var(--hb-wave)));
-  mask-position-x: calc(-1 * var(--hb-wave) + var(--hb-p) * (var(--hb-w) + var(--hb-wave)));
-  -webkit-mask-position-y: calc(-1 * var(--hb-p) * var(--hb-cycles) * var(--hb-h));
-  mask-position-y: calc(-1 * var(--hb-p) * var(--hb-cycles) * var(--hb-h));
-}
-
-.hold-button__label--fill {
-  z-index: auto;
-}
-
-.hold-button__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-@media (prefers-contrast: more) {
-  .hold-button {
-    outline: 1px solid var(--hb-text);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hold-button {
-    transition: background-color 160ms ease, box-shadow var(--hb-release) ease;
-    transform: none !important;
-  }
-  .hold-button__fill {
-    clip-path: inset(0);
-    opacity: 0;
-    transition: opacity var(--hb-release) ease;
-  }
-  .hold-button__crest,
-  .hold-button__pulse {
-    display: none;
-    animation: none !important;
-  }
-  .hold-button[data-phase='holding'] .hold-button__fill,
-  .hold-button[data-phase='done'] .hold-button__fill {
-    opacity: 1;
-    transition: opacity var(--hb-hold) linear;
-  }
-}
-
-/* ============================================================
-   ADAPTIVE APP SHELL
-   ============================================================ */
-.app-shell {
-  aspect-ratio: 9 / 16;
-  width: min(100vw, calc(100dvh * 9 / 16));
-  height: min(100dvh, calc(100vw * 16 / 9));
-  background: var(--shell-bg);
-  display: flex;
-  position: relative;
-  overflow: hidden;
-  z-index: 1;
-  border: 1px solid var(--hairline);
-  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.65);
-}
-
-@media (min-width: 860px) and (orientation: landscape) {
-  .app-shell {
-    aspect-ratio: 16 / 9;
-    width: min(94vw, calc(88dvh * 16 / 9));
-    height: min(88dvh, calc(94vw * 9 / 16));
-    border-radius: 32px;
-  }
-}
-
-@media (max-width: 859px) and (orientation: portrait) {
-  .app-shell {
-    border-radius: 24px;
-  }
-}
-
-@media (max-width: 640px) {
-  body {
-    align-items: stretch;
-  }
-
-  .app-shell {
-    aspect-ratio: auto;
-    width: 100vw;
-    height: 100dvh;
-    max-width: 100vw;
-    max-height: 100dvh;
-    border-radius: 0;
-    border: none;
-    box-shadow: none;
-  }
+.btn-connect:focus-visible {
+  outline: 2px solid var(--sky-bright);
+  outline-offset: 2px;
 }
 
 /* ============================================================
@@ -410,6 +147,32 @@ aside.sidebar.open {
   visibility: visible !important;
   opacity: 1 !important;
   pointer-events: auto !important;
+}
+
+/* Docked sidebar on wide screens; drawer below. */
+@media (min-width: 900px) {
+  .drawer-backdrop {
+    display: none !important;
+  }
+  #menuToggleBtn,
+  #closeDrawerBtn {
+    display: none;
+  }
+  aside.sidebar {
+    position: relative;
+    flex: 0 0 288px;
+    width: 288px;
+    transform: none;
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    box-shadow: none;
+    border-right: 1px solid var(--hairline);
+    z-index: 1;
+  }
+  .topbar-spacer {
+    display: none;
+  }
 }
 
 .sidebar-inner {
@@ -785,10 +548,8 @@ aside.sidebar.open {
   font-size: clamp(1.45rem, 3.2vw, 2rem);
   font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.03em;
-  background: var(--grad-sky-text);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
 .hero-subtitle {
@@ -893,6 +654,35 @@ aside.sidebar.open {
   border: 1px solid var(--hairline);
   box-shadow: var(--specular);
   border-radius: 22px 22px 22px 6px;
+}
+
+.msg-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 82%;
+  margin-top: 2px;
+}
+
+.msg-source {
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: rgba(10, 20, 38, 0.82);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+.msg-source:hover {
+  border-color: var(--hairline-bright);
+  color: #ffffff;
 }
 
 .chat-bubble pre {
@@ -1257,9 +1047,9 @@ aside.sidebar.open {
 }
 
 .voice-pill {
-  --vp-bg: #27272a;
-  --vp-accent: #f5f5f5;
-  --vp-icon: #a1a1aa;
+  --vp-bg: rgba(12, 24, 46, 0.92);
+  --vp-accent: #e0f2fe;
+  --vp-icon: rgba(186, 230, 253, 0.72);
   --vp-size: 28px;
   --vp-open: 200ms;
   --vp-press: 0.95;

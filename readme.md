@@ -8,7 +8,7 @@ I wanted a clean chat UI I actually control that talks to a fast, vision-capable
 
 ## Project Structure
 
-- **Web UI (`index.html`, `styles.css`, `app.js`, `logo.png`)** — Adaptive single-page chat app with local thread history, optional Firebase cloud sync, file and vision-ready image attachments, browser voice dictation, a WebGL2 cursor trail, and a WebGL2 metallic paint hero logo.
+- **Web UI (`index.html`, `styles.css`, `app.js`, `logo.png`, `logo-mark.png`)** — Adaptive single-page chat app with local thread history, optional Firebase cloud sync, file and vision-ready image attachments, browser voice dictation, keyless web search grounding, and a WebGL2 metallic paint hero logo.
 - **Legal Pages (`privacy.html`, `terms.html`, `legal.css`)** — Standalone privacy policy and terms pages linked from the sidebar and sync modal.
 - **Colab Backend (`colab_server.py`)** — FastAPI inference server running `vikhyatk/moondream2` on port `8000` with image (`image_base64`) and text support, paired with a Cloudflare quick tunnel for HTTPS access from the browser.
 - **Python CLI & Test Scripts (`tesseract_client.py`, `cli_chat.py`, `test_client.py`)** — Lightweight terminal client and health/chat verification scripts using Python's standard library.
@@ -25,7 +25,8 @@ I wanted a clean chat UI I actually control that talks to a fast, vision-capable
    python -m http.server 8080
    ```
 2. Open `http://localhost:8080` in your browser.
-3. Open the sidebar drawer, paste your Cloudflare tunnel URL into **Colab Tunnel URL**, and hold **Hold to Deploy** until the top status pill switches to **Online**.
+3. Paste your Cloudflare tunnel URL into **Colab Tunnel URL** and click **Connect** until the top status pill switches to **Online**.
+4. Type `@` and pick **Web search** (it inserts `@web `) to ground the next reply in live results from the backend's `/search` route.
 
 ### 3. Host on GitHub Pages or Vercel
 1. Deploy or host the static frontend files over HTTPS.
