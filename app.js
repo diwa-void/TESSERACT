@@ -154,7 +154,6 @@ const appState = {
   pendingImage: null,
   voiceActive: false,
   deployedTunnelUrl: "",
-  serverModel: "",
   tokenRequired: false
 };
 
@@ -1216,12 +1215,6 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach, onMic }) {
       pbInput.focus();
       pbInput.setSelectionRange(pbInput.value.length, pbInput.value.length);
     },
-    appendText(txt) {
-      pbInput.value = pbInput.value.trim() ? `${pbInput.value.trimEnd()} ${txt}` : txt;
-      autoResizeInput();
-      updateSendState();
-      pbInput.focus();
-    },
     destroy() { closeMenu(); }
   };
 }
@@ -1248,7 +1241,7 @@ const DOC_LIMITS = {
 const CHUNK_SIZE = 900;
 const CHUNK_OVERLAP = 120;
 // Moondream2 has a short (~2k token) context, so everything injected into a prompt is capped.
-const CONTEXT_CHARS = { docsOnly: 2400 };
+const DOC_CONTEXT_CHARS = 2400;
 const HISTORY_TURNS = 4;
 const HISTORY_CHARS = 450;
 const DOCX_EXT = /\.docx$/i;
@@ -1831,6 +1824,7 @@ function createNewSession() {
   };
   appState.sessions.unshift(newSess);
   appState.currentId = newSess.id;
+  clearAttachedFile();
   persistSession(newSess);
   renderHistory();
   renderMessages();
@@ -1957,11 +1951,13 @@ async function checkBackendHealth(explicitUrl = "") {
     const data = await res.json().catch(() => ({}));
     setBackendStatus(true, "Online");
     if (data.model) {
-      appState.serverModel = String(data.model);
       const short = String(data.model).split("/").pop().replace(/-Instruct$/i, "");
       if ($("statusModel")) $("statusModel").textContent = short;
     }
     appState.tokenRequired = !!data.token_required;
+    if (appState.tokenRequired && !getAccessToken()) {
+      showNotice("This backend needs an access token — add it in the sidebar", 6000);
+    }
     return true;
   } catch (err) {
     if (seq !== healthSeq) return false;
@@ -2259,8 +2255,7 @@ async function retryLastMessage() {
   sess.messages.length = i;
   await sendMessage(lastUser.content, {
     retry: true,
-    files: Array.isArray(lastUser.files) ? lastUser.files : lastUser.fileName ? [lastUser.fileName] : [],
-    webSearch: !!lastUser.webSearch
+    files: Array.isArray(lastUser.files) ? lastUser.files : lastUser.fileName ? [lastUser.fileName] : []
   });
 }
 
@@ -2342,7 +2337,7 @@ async function sendMessage(rawText, opts = {}) {
 
     // Web search is decided and performed by the backend; the stream reports it.
     const justAttached = newDocs.length > 0 || (retry && fileNames.length > 0);
-    const docCtx = retrieveDocContext(docs, userPrompt, CONTEXT_CHARS.docsOnly, justAttached);
+    const docCtx = retrieveDocContext(docs, userPrompt, DOC_CONTEXT_CHARS, justAttached);
     const payloadContent = buildPrompt({ question: asked, docText: docCtx.text });
     sources = docCtx.used.map(name => ({ title: name, doc: true }));
 
@@ -2396,7 +2391,6 @@ async function sendMessage(rawText, opts = {}) {
         sawDone = true;
         if (event.latency_sec != null) serverLatency = Number(event.latency_sec);
         if (Array.isArray(event.sources) && event.sources.length) serverSources = event.sources;
-        if (event.model) appState.serverModel = event.model;
       } else if (event.type === "error") {
         streamError = event.message || "The model stopped";
       }

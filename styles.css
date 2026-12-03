@@ -1165,24 +1165,6 @@ aside.sidebar.open {
 .prompt-bar__send[data-armed]:hover { background: var(--accent-hover); transform: scale(1.06); }
 .prompt-bar__glyph { display: block; width: 16px; height: 16px; }
 
-.prompt-bar__chip {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 0;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 0.78rem;
-  font-weight: 600;
-  transition: background-color 0.15s, color 0.15s;
-}
-.prompt-bar__chip[hidden] { display: none; }
-.prompt-bar__chip:hover { background: var(--accent); color: var(--on-accent); }
-
 /* ---------- Sources and notes ---------- */
 .msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 
