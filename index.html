@@ -220,15 +220,46 @@
         <h3>Cloud sync</h3>
         <button type="button" id="closeAuthModal" class="modal-close" aria-label="Close">&times;</button>
       </div>
-      <p class="modal-desc">Sign in to sync your TESSERACT chats across devices.</p>
-      <input type="email" id="authEmail" class="modal-input" placeholder="Email address" />
-      <input type="password" id="authPassword" class="modal-input" placeholder="Password" />
-      <div id="authError" class="auth-error"></div>
-      <div class="modal-actions">
-        <button type="button" id="loginBtn" class="btn-primary">Sign in</button>
-        <button type="button" id="signupBtn" class="btn-secondary">Create account</button>
+
+      <div id="firebaseSetup" hidden>
+        <p class="modal-desc">
+          Sign in to keep your chats on every device. Paste your project's <code>firebaseConfig</code> from the
+          <a href="https://console.firebase.google.com/" target="_blank" rel="noopener">Firebase console</a>
+          and TESSERACT connects to it. Step-by-step setup is in the
+          <a href="./help.html#cloud-sync">help guide</a>.
+        </p>
+        <textarea
+          id="firebaseConfigInput"
+          class="modal-input modal-textarea"
+          rows="6"
+          spellcheck="false"
+          autocomplete="off"
+          aria-label="firebaseConfig"
+          placeholder="{
+  &quot;apiKey&quot;: &quot;AIza...&quot;,
+  &quot;authDomain&quot;: &quot;your-project.firebaseapp.com&quot;,
+  &quot;projectId&quot;: &quot;your-project&quot;,
+  &quot;appId&quot;: &quot;1:123456:web:abc123&quot;
+}"
+        ></textarea>
+        <button type="button" id="saveFirebaseConfigBtn" class="btn-primary btn-block">Connect Firebase</button>
       </div>
-      <p class="modal-legal">By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and <a href="./privacy.html">Privacy Policy</a>.</p>
+
+      <div id="authCredentials" hidden>
+        <p class="modal-desc">Sign in to sync your TESSERACT chats across devices.</p>
+        <p id="firebaseProjectNote" class="modal-note"></p>
+        <input type="email" id="authEmail" class="modal-input" placeholder="Email address" autocomplete="email" />
+        <input type="password" id="authPassword" class="modal-input" placeholder="Password (6+ characters)" autocomplete="current-password" />
+        <button type="button" id="resetPasswordBtn" class="auth-link">Forgot password?</button>
+        <div class="modal-actions">
+          <button type="button" id="loginBtn" class="btn-primary">Sign in</button>
+          <button type="button" id="signupBtn" class="btn-secondary">Create account</button>
+        </div>
+        <p class="modal-legal">Passwords are handled by Firebase Authentication; TESSERACT never stores them. By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and <a href="./privacy.html">Privacy Policy</a>.</p>
+        <button type="button" id="changeFirebaseProjectBtn" class="auth-link">Use a different project</button>
+      </div>
+
+      <div id="authError" class="auth-error" role="alert"></div>
     </div>
   </div>
 

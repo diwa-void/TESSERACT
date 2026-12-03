@@ -5,6 +5,7 @@ Runs without a GPU, torch, or a model:
     python -m unittest test_server_units -v
 """
 
+import base64
 import os
 import threading
 import unittest
@@ -58,6 +59,60 @@ class SearchParsingTests(unittest.TestCase):
             "https://a.io/b",
         )
         self.assertEqual(srv._unwrap_ddg_link("https://a.io/b"), "https://a.io/b")
+
+
+BING_TARGET = "https://example.com/a?x=1"
+BING_TOKEN = "a1" + base64.urlsafe_b64encode(BING_TARGET.encode()).decode().rstrip("=")
+BING_HTML = f"""
+<ol id="b_results">
+<li class="b_algo" data-id iid=SERP.1>
+  <h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u={BING_TOKEN}&amp;ntb=1">First <strong>result</strong></a></h2>
+  <div class="b_caption"><p class="b_lineclamp2">Snippet <b>one</b>.</p></div>
+</li>
+<li class="b_algo" data-id iid=SERP.2>
+  <h2><a href="https://www.second.org/page">Second result</a></h2>
+  <p>Snippet two.</p>
+</li>
+</ol>
+"""
+
+
+class BingParsingTests(unittest.TestCase):
+    def test_decodes_redirect_and_snippet(self):
+        results = srv._parse_bing(BING_HTML, 5)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0].title, "First result")
+        self.assertEqual(results[0].url, "https://example.com/a?x=1")
+        self.assertEqual(results[0].snippet, "Snippet one.")
+        self.assertEqual(results[0].domain, "example.com")
+        self.assertEqual(results[1].url, "https://www.second.org/page")
+        self.assertEqual(results[1].snippet, "Snippet two.")
+        self.assertEqual(results[1].domain, "second.org")
+
+    def test_respects_limit(self):
+        self.assertEqual(len(srv._parse_bing(BING_HTML, 1)), 1)
+
+    def test_plain_links_pass_through(self):
+        self.assertEqual(srv._unwrap_bing_link("https://a.io/b"), "https://a.io/b")
+
+
+class StackExchangeParsingTests(unittest.TestCase):
+    def test_parse_items(self):
+        results = srv._parse_stackexchange({"items": [
+            {"title": "How does a &quot;hash table&quot; work?",
+             "link": "https://stackoverflow.com/questions/1/x",
+             "tags": ["hash", "data-structures"], "score": 554},
+            {"title": "", "link": "https://stackoverflow.com/questions/2/y", "tags": []},
+        ]}, 5)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].title, 'How does a "hash table" work?')
+        self.assertEqual(results[0].domain, "stackoverflow.com")
+        self.assertIn("554 votes", results[0].snippet)
+
+    def test_general_web_comes_before_wikipedia(self):
+        names = [name for name, _ in srv.SEARCH_PROVIDERS]
+        self.assertIn("stackoverflow", names)
+        self.assertLess(names.index("bing"), names.index("wikipedia"))
 
 
 class ShouldSearchTests(unittest.TestCase):
@@ -238,3 +293,175 @@ class StopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RelevanceGateTests(unittest.TestCase):
+    """A provider that answers with a trending page must not win."""
+
+    @staticmethod
+    def _result(title, snippet="", url="https://example.com/page"):
+        return srv.SearchResult(title=title, url=url, snippet=snippet, domain="example.com")
+
+    def test_drops_results_that_share_nothing_with_the_query(self):
+        junk = [self._result("Komik Ibu Dan Anak", "unduh pdf gratis")]
+        self.assertEqual(srv.only_relevant(junk, "who won the 2026 fifa world cup"), [])
+
+    def test_keeps_results_that_match_the_query(self):
+        good = [self._result("2026 FIFA World Cup", "The 2026 FIFA World Cup final is scheduled for July.")]
+        self.assertEqual(len(srv.only_relevant(good, "who won the 2026 fifa world cup")), 1)
+
+    def test_keeps_stackoverflow_style_code_hits(self):
+        hit = [self._result(
+            "IndexError: list index out of range",
+            "Stack Overflow · 42 votes · python, list",
+            "https://stackoverflow.com/questions/1",
+        )]
+        self.assertEqual(len(srv.only_relevant(hit, "how to fix python list index out of range")), 1)
+
+    def test_keeps_everything_when_the_query_has_no_content_words(self):
+        rows = [self._result("Anything"), self._result("Something else")]
+        self.assertEqual(len(srv.only_relevant(rows, "the of and what")), 2)
+
+    def test_empty_input_stays_empty(self):
+        self.assertEqual(srv.only_relevant([], "who won the world cup"), [])
+
+    def test_query_terms_ignore_function_words(self):
+        self.assertEqual(srv._query_terms("who won the 2026 fifa world cup"),
+                         {"won", "2026", "fifa", "world", "cup"})
+
+
+class ProviderFallbackTests(unittest.TestCase):
+    def test_unrelated_results_fall_through_to_the_next_provider(self):
+        junk = [srv.SearchResult(title="Komik Ibu Dan Anak", url="https://scribd.com/a",
+                                 snippet="unduh pdf", domain="scribd.com")]
+        good = [srv.SearchResult(title="2026 FIFA World Cup", url="https://en.wikipedia.org/wiki/2026_FIFA_World_Cup",
+                                 snippet="The 2026 FIFA World Cup is the 23rd edition.", domain="en.wikipedia.org")]
+        calls = []
+
+        def fake_junk(query, limit):
+            calls.append("junk")
+            return list(junk)
+
+        def fake_good(query, limit):
+            calls.append("good")
+            return list(good)
+
+        with mock.patch.object(srv, "SEARCH_PROVIDERS", (("junk", fake_junk), ("good", fake_good))):
+            with mock.patch.object(srv, "_SEARCH_CACHE", {}):
+                name, results = srv.web_search("who won the 2026 fifa world cup", 3)
+
+        self.assertEqual(name, "good")
+        self.assertEqual(calls, ["junk", "good"])
+        self.assertEqual(len(results), 1)
+
+    def test_every_unrelated_provider_raises_502(self):
+        junk = [srv.SearchResult(title="Komik Ibu Dan Anak", url="https://scribd.com/a",
+                                 snippet="unduh pdf", domain="scribd.com")]
+
+        def fake(query, limit):
+            return list(junk)
+
+        with mock.patch.object(srv, "SEARCH_PROVIDERS", (("junk", fake),)):
+            with mock.patch.object(srv, "_SEARCH_CACHE", {}):
+                from fastapi import HTTPException
+                with self.assertRaises(HTTPException) as ctx:
+                    srv.web_search("who won the 2026 fifa world cup", 3)
+        self.assertEqual(ctx.exception.status_code, 502)
+
+
+class _FakeTensor:
+    def __init__(self, data):
+        self.data = data
+        self.device = None
+
+    def is_floating_point(self):
+        return False
+
+    def to(self, device=None, dtype=None):
+        self.device = device
+        return self
+
+
+class _FakeProcessor:
+    """Records how the vision turn was tokenised."""
+
+    def __init__(self, fail_with=None):
+        self.fail_with = fail_with
+        self.calls = []
+        self.tokenizer = object()
+
+    def apply_chat_template(self, messages, **kwargs):
+        self.calls.append(("template", bool(kwargs.get("tokenize", True))))
+        if kwargs.get("tokenize", True):
+            return {"input_ids": _FakeTensor([1, 2, 3])}
+        if self.fail_with:
+            raise self.fail_with
+        return "rendered prompt <image>"
+
+    def __call__(self, **kwargs):
+        self.calls.append(("call", sorted(kwargs)))
+        return {"input_ids": _FakeTensor([1, 2]), "pixel_values": _FakeTensor([0.5])}
+
+
+class VisionInputTests(unittest.TestCase):
+    """The image turn must reach the processor the documented SmolVLM2 way."""
+
+    def _engine(self, processor):
+        engine = srv._Engine()
+        engine.processor = processor
+        engine.vlm = object()
+        engine.device = "cpu"
+        engine.dtype = None
+        return engine
+
+    def _payload(self):
+        return [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": [{"type": "image", "image": object()},
+                                         {"type": "text", "text": "what is this?"}]},
+        ]
+
+    def test_image_goes_in_as_an_explicit_images_list(self):
+        processor = _FakeProcessor()
+        inputs = self._engine(processor)._vision_inputs(self._payload(), image=object())
+
+        self.assertEqual(processor.calls[0], ("template", False))
+        self.assertEqual(processor.calls[1], ("call", ["images", "return_dict", "return_tensors", "text"]))
+        self.assertIn("input_ids", inputs)
+        self.assertEqual(inputs["input_ids"].device, "cpu")
+
+    def test_a_processor_that_rejects_images_falls_back_to_the_template(self):
+        processor = _FakeProcessor(fail_with=TypeError("string indices must be integers, not 'str'"))
+        inputs = self._engine(processor)._vision_inputs(self._payload(), image=object())
+
+        self.assertEqual(processor.calls, [("template", False), ("template", True)])
+        self.assertIn("input_ids", inputs)
+
+    def test_a_text_turn_uses_the_plain_template(self):
+        processor = _FakeProcessor()
+        self._engine(processor)._vision_inputs(self._payload(), image=None)
+        self.assertEqual(processor.calls, [("template", True)])
+
+
+class ImagePayloadTests(unittest.TestCase):
+    def test_the_picture_rides_on_the_newest_user_turn(self):
+        messages = [
+            srv.ChatMessage(role="user", content="first"),
+            srv.ChatMessage(role="assistant", content="sure"),
+            srv.ChatMessage(role="user", content="what is this?"),
+        ]
+        payload = srv.build_chat_messages(messages, image="PIL")
+        with_image = [m for m in payload if isinstance(m["content"], list)]
+
+        self.assertEqual(len(with_image), 1)
+        self.assertEqual(payload[-1]["role"], "user")
+        self.assertEqual(with_image[0]["content"][0]["type"], "image")
+        self.assertEqual(with_image[0]["content"][1]["text"], "what is this?")
+
+    def test_earlier_turns_stay_plain_strings(self):
+        messages = [
+            srv.ChatMessage(role="user", content="first"),
+            srv.ChatMessage(role="user", content="what is this?"),
+        ]
+        payload = srv.build_chat_messages(messages, image="PIL")
+        self.assertIsInstance(payload[1]["content"], str)

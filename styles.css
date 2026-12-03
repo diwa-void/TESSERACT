@@ -1261,6 +1261,32 @@ aside.sidebar.open {
 .btn-secondary { border: 1px solid var(--line-strong); background: transparent; }
 .btn-secondary:hover { background: var(--surface-2); }
 .modal-legal { font-size: 0.74rem; color: var(--text-faint); text-align: center; }
+.modal-textarea {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.76rem;
+  line-height: 1.55;
+  min-height: 128px;
+  resize: vertical;
+}
+.modal-note { font-size: 0.74rem; color: var(--text-faint); letter-spacing: 0.02em; }
+.btn-block { width: 100%; }
+.auth-link {
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.auth-link:hover { color: var(--accent); }
+
+/* The Sync dialog swaps its setup and sign-in halves, so hidden must win over
+   the flex layout used for each half. */
+#firebaseSetup,
+#authCredentials { display: flex; flex-direction: column; gap: 10px; }
+[hidden] { display: none !important; }
 
 /* ---------- Responsive ---------- */
 @media (min-width: 900px) {

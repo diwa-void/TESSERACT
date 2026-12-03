@@ -1,4 +1,19 @@
 // TESSERACT frontend: state, UI widgets and the chat engine.
+import {
+  CONFIG_KEY,
+  MIGRATION_KEY,
+  authErrorMessage,
+  describeConfig,
+  isPlaceholderConfig,
+  parseFirebaseConfig,
+  profilePayload,
+  threadsToUpload,
+  validateCredentials
+} from "./cloud.js";
+
+// Optional: paste your project's config here instead of using Sync → Connect
+// Firebase. Either way the app works; these placeholders keep cloud sync off so
+// chats stay in this browser.
 const FIREBASE_CONFIG = {
   apiKey: "YOUR_API_KEY",
   authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
@@ -8,16 +23,34 @@ const FIREBASE_CONFIG = {
   appId: "YOUR_APP_ID"
 };
 
-const hasFirebase = FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY";
 let auth = null;
 let db = null;
 let unsubCloud = null;
 let fbMod = null;
+let firebaseWatching = false;
+let firebaseLoading = null;
+
+function storedFirebaseConfig() {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    if (!raw) return null;
+    return parseFirebaseConfig(raw);
+  } catch {
+    return null;
+  }
+}
+
+// A saved config wins over the constant above, so connecting a project in the
+// UI never needs a source edit.
+function activeFirebaseConfig() {
+  return storedFirebaseConfig() || (isPlaceholderConfig(FIREBASE_CONFIG) ? null : FIREBASE_CONFIG);
+}
 
 const STORAGE_KEY = "tesseract_ui_v3_sessions";
 const URL_KEY = "tesseract_ui_v3_tunnel";
 const TOKEN_KEY = "tesseract_ui_v3_token";
 const ACCENT_KEY = "tesseract_accent";
+const CLOUD_MIGRATION_KEY = MIGRATION_KEY;
 const ACCENTS = ["ice", "violet", "ember", "mint", "rose", "sand"];
 const IMAGE_EXTS = /\.(png|jpe?g|webp)$/i;
 const PDF_EXT = /\.pdf$/i;
@@ -1793,7 +1826,13 @@ async function persistSession(session) {
   session.updatedAt = Date.now();
   saveLocalSessions();
   if (appState.user && db && fbMod) {
-    await fbMod.setDoc(fbMod.doc(db, "users", appState.user.uid, "threads", session.id), session);
+    try {
+      await fbMod.setDoc(fbMod.doc(db, "users", appState.user.uid, "threads", session.id), session);
+    } catch (err) {
+      // The local copy is already written; Firestore retries queued writes when
+      // the connection comes back, so this must never block the reply.
+      console.warn("Cloud sync: write failed", err);
+    }
   }
 }
 
@@ -1845,8 +1884,70 @@ function loadLocal() {
   }
 }
 
+function storedLocalSessions() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/* First sign-in on this browser: push the chats that exist only locally.
+   Attaching the Firestore listener replaces the sidebar with the cloud list,
+   so without this step those chats look deleted. Runs once per account, and
+   only marks itself done when every upload succeeded. */
+async function uploadLocalSessionsOnce(uid) {
+  if (!db || !fbMod) return 0;
+  const flag = `${CLOUD_MIGRATION_KEY}:${uid}`;
+  try {
+    if (localStorage.getItem(flag) === "1") return 0;
+  } catch {}
+
+  const local = storedLocalSessions().filter(s => s && s.id);
+  if (local.length === 0) {
+    try { localStorage.setItem(flag, "1"); } catch {}
+    return 0;
+  }
+
+  const cloud = new Map();
+  try {
+    const snapshot = await fbMod.getDocs(fbMod.collection(db, "users", uid, "threads"));
+    snapshot.docs.forEach(d => cloud.set(d.id, d.data()));
+  } catch (err) {
+    // Usually rules not published yet, or the device is offline. The caller
+    // falls back to the local chats, and the migration retries next sign-in.
+    throw err;
+  }
+
+  const uploads = threadsToUpload(local, cloud);
+
+  let written = 0;
+  let failed = 0;
+  for (const session of uploads) {
+    try {
+      await fbMod.setDoc(fbMod.doc(db, "users", uid, "threads", session.id), session);
+      written += 1;
+    } catch (err) {
+      failed += 1;
+      console.warn("Cloud sync: couldn't upload", session.id, err);
+    }
+  }
+
+  if (failed === 0) {
+    try { localStorage.setItem(flag, "1"); } catch {}
+  }
+  if (written) {
+    showNotice(`Uploaded ${written} local ${written === 1 ? "chat" : "chats"} to your account`, 5000);
+  } else if (failed) {
+    showNotice("Some local chats couldn't be uploaded", 5000);
+  }
+  return written;
+}
+
 function listenToFirestore(uid) {
   if (!db || !fbMod) return;
+  if (unsubCloud) unsubCloud();
   const q = fbMod.query(fbMod.collection(db, "users", uid, "threads"), fbMod.orderBy("updatedAt", "desc"));
   unsubCloud = fbMod.onSnapshot(q, snapshot => {
     appState.sessions = snapshot.docs.map(d => d.data());
@@ -1861,47 +1962,157 @@ function listenToFirestore(uid) {
   });
 }
 
-async function initFirebaseSafely() {
-  if (!hasFirebase) {
+/* ---------- Firebase: config, accounts, cloud threads ---------- */
+const FIREBASE_SDK_VERSION = "10.14.1";
+const FIREBASE_SDK = {
+  app: `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-app.js`,
+  auth: `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-auth.js`,
+  firestore: `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-firestore.js`
+};
+
+function setSyncStatus(text, online) {
+  const el = $("syncStatusDisplay");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle("offline", !online);
+}
+
+function setAuthError(text) {
+  const el = $("authError");
+  if (el) el.textContent = text ? String(text) : "";
+}
+
+function authBusy(busy) {
+  ["loginBtn", "signupBtn", "resetPasswordBtn", "saveFirebaseConfigBtn"].forEach(id => {
+    const btn = $(id);
+    if (btn) btn.disabled = !!busy;
+  });
+}
+
+async function loadFirebaseSdk(config) {
+  if (auth && db && fbMod) return true;
+  if (!firebaseLoading) {
+    firebaseLoading = Promise.all([
+      import(FIREBASE_SDK.app),
+      import(FIREBASE_SDK.auth),
+      import(FIREBASE_SDK.firestore)
+    ])
+      .then(([appSdk, authSdk, fsSdk]) => ({ appSdk, authSdk, fsSdk }))
+      .catch(err => {
+        firebaseLoading = null;
+        throw err;
+      });
+  }
+  const { appSdk, authSdk, fsSdk } = await firebaseLoading;
+  fbMod = { ...authSdk, ...fsSdk };
+  // A named app per project, so switching projects never hits duplicate-app.
+  const name = `tesseract-${config.projectId || "default"}`;
+  const firebaseApp = appSdk.getApps().some(a => a.name === name)
+    ? appSdk.getApp(name)
+    : appSdk.initializeApp(config, name);
+  auth = authSdk.getAuth(firebaseApp);
+  try {
+    // Offline queue: a chat written without a connection lands when it returns.
+    db = fsSdk.initializeFirestore(firebaseApp, {
+      localCache: fsSdk.persistentLocalCache({ tabManager: fsSdk.persistentMultipleTabManager() })
+    });
+  } catch {
+    db = fsSdk.getFirestore(firebaseApp);
+  }
+  return true;
+}
+
+/* The account document: who signed in and when. Firebase Authentication holds
+   the password; nothing here ever contains one. */
+async function writeProfile(user) {
+  if (!db || !fbMod || !user) return;
+  try {
+    const ref = fbMod.doc(db, "users", user.uid);
+    const snap = await fbMod.getDoc(ref);
+    await fbMod.setDoc(ref, profilePayload(user, { created: !snap.exists() }), { merge: true });
+  } catch (err) {
+    // Bookkeeping only: threads still sync when the profile write is refused.
+    console.warn("Cloud profile not saved:", err);
+  }
+}
+
+async function applyAuthState(user) {
+  appState.user = user;
+  if (user) {
+    if ($("userEmailDisplay")) $("userEmailDisplay").textContent = user.email || "Signed in";
+    setSyncStatus("Cloud synced", true);
+    if ($("authActionBtn")) $("authActionBtn").textContent = "Logout";
+    $("authModal")?.classList.remove("open");
+    setAuthError("");
+    await writeProfile(user);
+    try {
+      await uploadLocalSessionsOnce(user.uid);
+    } catch (err) {
+      // No readable cloud (rules not published, or offline): stay useful with
+      // the local chats instead of showing an empty sidebar.
+      console.warn("Cloud sync unavailable:", err);
+      setSyncStatus("Signed in — cloud unreachable", true);
+      showNotice(authErrorMessage(err), 6000);
+      loadLocal();
+      return;
+    }
+    // Signing out while the upload ran must not attach a listener for it.
+    if (appState.user !== user) return;
+    listenToFirestore(user.uid);
+  } else {
+    if (unsubCloud) {
+      unsubCloud();
+      unsubCloud = null;
+    }
+    if ($("userEmailDisplay")) $("userEmailDisplay").textContent = "Guest mode";
+    setSyncStatus(activeFirebaseConfig() ? "Sign in to sync" : "Local storage", false);
+    if ($("authActionBtn")) $("authActionBtn").textContent = "Sync";
     loadLocal();
-    return;
+  }
+}
+
+async function startFirebase() {
+  const config = activeFirebaseConfig();
+  if (!config) {
+    setSyncStatus("Local storage", false);
+    loadLocal();
+    return false;
   }
   try {
-    const [appSdk, authSdk, fsSdk] = await Promise.all([
-      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
-      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js"),
-      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js")
-    ]);
-    fbMod = { ...authSdk, ...fsSdk };
-    const firebaseApp = appSdk.initializeApp(FIREBASE_CONFIG);
-    auth = authSdk.getAuth(firebaseApp);
-    db = fsSdk.getFirestore(firebaseApp);
-
-    authSdk.onAuthStateChanged(auth, user => {
-      appState.user = user;
-      if (user) {
-        if ($("userEmailDisplay")) $("userEmailDisplay").textContent = user.email;
-        if ($("syncStatusDisplay")) {
-          $("syncStatusDisplay").textContent = "Cloud Synced";
-          $("syncStatusDisplay").classList.remove("offline");
-        }
-        if ($("authActionBtn")) $("authActionBtn").textContent = "Logout";
-        $("authModal")?.classList.remove("open");
-        listenToFirestore(user.uid);
-      } else {
-        if (unsubCloud) unsubCloud();
-        if ($("userEmailDisplay")) $("userEmailDisplay").textContent = "Guest Mode";
-        if ($("syncStatusDisplay")) {
-          $("syncStatusDisplay").textContent = "Local Storage";
-          $("syncStatusDisplay").classList.add("offline");
-        }
-        if ($("authActionBtn")) $("authActionBtn").textContent = "Sync";
-        loadLocal();
-      }
-    });
+    await loadFirebaseSdk(config);
   } catch (err) {
-    console.warn("Firebase unavailable, falling back to local storage:", err);
+    console.warn("Firebase SDK unavailable:", err);
+    setSyncStatus("Offline — local chats", false);
+    showNotice("Couldn't load Firebase, so chats stay in this browser", 5000);
     loadLocal();
+    return false;
+  }
+  if (!firebaseWatching) {
+    firebaseWatching = true;
+    fbMod.onAuthStateChanged(auth, user => {
+      applyAuthState(user).catch(err => console.warn("Auth state failed:", err));
+    });
+  }
+  return true;
+}
+
+function prepareAuthModal() {
+  const config = activeFirebaseConfig();
+  const setup = $("firebaseSetup");
+  const credentials = $("authCredentials");
+  if (setup) setup.hidden = !!config;
+  if (credentials) credentials.hidden = !config;
+  setAuthError("");
+  const note = $("firebaseProjectNote");
+  if (note) note.textContent = config ? `Project: ${describeConfig(config)}` : "";
+  if (!config) {
+    const input = $("firebaseConfigInput");
+    if (input && !input.value.trim()) {
+      try {
+        const raw = localStorage.getItem(CONFIG_KEY);
+        if (raw) input.value = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {}
+    }
   }
 }
 
@@ -2555,28 +2766,140 @@ function bindEvents() {
     };
   });
 
+  const submitAuth = async creating => {
+    setAuthError("");
+    if (!auth || !fbMod) {
+      setAuthError("Connect a Firebase project first.");
+      return;
+    }
+    let creds;
+    try {
+      creds = validateCredentials($("authEmail")?.value, $("authPassword")?.value, { creating });
+    } catch (err) {
+      setAuthError(err.message);
+      return;
+    }
+    authBusy(true);
+    try {
+      if (creating) await fbMod.createUserWithEmailAndPassword(auth, creds.email, creds.password);
+      else await fbMod.signInWithEmailAndPassword(auth, creds.email, creds.password);
+      if ($("authPassword")) $("authPassword").value = "";
+      setAuthError("");
+    } catch (err) {
+      setAuthError(authErrorMessage(err));
+    } finally {
+      authBusy(false);
+    }
+  };
+
   if ($("authActionBtn")) {
     $("authActionBtn").onclick = () => {
-      if (appState.user && auth && fbMod) fbMod.signOut(auth);
-      else $("authModal")?.classList.add("open");
+      if (appState.user && auth && fbMod) {
+        fbMod.signOut(auth).catch(err => showNotice(authErrorMessage(err)));
+        return;
+      }
+      prepareAuthModal();
+      $("authModal")?.classList.add("open");
     };
   }
   if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
 
-  if ($("loginBtn")) {
-    $("loginBtn").onclick = async () => {
-      if (!auth || !fbMod) return ($("authError").textContent = "Firebase config isn't set up yet.");
-      try { await fbMod.signInWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
-      catch (err) { $("authError").textContent = err.message; }
+  if ($("saveFirebaseConfigBtn")) {
+    $("saveFirebaseConfigBtn").onclick = async () => {
+      setAuthError("");
+      let config;
+      try {
+        config = parseFirebaseConfig($("firebaseConfigInput")?.value);
+      } catch (err) {
+        setAuthError(err.message);
+        return;
+      }
+      try {
+        localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+      } catch {
+        setAuthError("This browser wouldn't save the config (storage blocked).");
+        return;
+      }
+      authBusy(true);
+      try {
+        // Drop any previous project's SDK state before starting the new one.
+        if (unsubCloud) {
+          unsubCloud();
+          unsubCloud = null;
+        }
+        auth = null;
+        db = null;
+        fbMod = null;
+        firebaseLoading = null;
+        firebaseWatching = false;
+        const ready = await startFirebase();
+        if (!ready) {
+          setAuthError("Saved, but Firebase didn't start. Check the config and save it again.");
+          return;
+        }
+        prepareAuthModal();
+        showNotice(`Connected to ${describeConfig(config)}`, 4000);
+      } finally {
+        authBusy(false);
+      }
     };
   }
-  if ($("signupBtn")) {
-    $("signupBtn").onclick = async () => {
-      if (!auth || !fbMod) return ($("authError").textContent = "Firebase config isn't set up yet.");
-      try { await fbMod.createUserWithEmailAndPassword(auth, $("authEmail").value.trim(), $("authPassword").value); }
-      catch (err) { $("authError").textContent = err.message; }
+
+  if ($("changeFirebaseProjectBtn")) {
+    $("changeFirebaseProjectBtn").onclick = async () => {
+      try { localStorage.removeItem(CONFIG_KEY); } catch {}
+      if (appState.user && auth && fbMod) {
+        try { await fbMod.signOut(auth); } catch {}
+      }
+      if (unsubCloud) {
+        unsubCloud();
+        unsubCloud = null;
+      }
+      auth = null;
+      db = null;
+      fbMod = null;
+      firebaseLoading = null;
+      firebaseWatching = false;
+      if ($("firebaseConfigInput")) $("firebaseConfigInput").value = "";
+      prepareAuthModal();
+      setSyncStatus("Local storage", false);
+      loadLocal();
     };
   }
+
+  if ($("loginBtn")) $("loginBtn").onclick = () => submitAuth(false);
+  if ($("signupBtn")) $("signupBtn").onclick = () => submitAuth(true);
+
+  if ($("resetPasswordBtn")) {
+    $("resetPasswordBtn").onclick = async () => {
+      setAuthError("");
+      if (!auth || !fbMod) {
+        setAuthError("Connect a Firebase project first.");
+        return;
+      }
+      const email = String($("authEmail")?.value ?? "").trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        setAuthError("Type your email address, then press Forgot password.");
+        return;
+      }
+      try {
+        await fbMod.sendPasswordResetEmail(auth, email);
+        showNotice(`Password reset link sent to ${email}`, 5000);
+      } catch (err) {
+        setAuthError(authErrorMessage(err));
+      }
+    };
+  }
+
+  ["authEmail", "authPassword"].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("keydown", e => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      submitAuth(false);
+    });
+  });
 
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && $("sidebar")?.classList.contains("open")) {
@@ -2683,7 +3006,10 @@ window.tesseractUI = {
   closeDrawer,
   createNewSession,
   deployTunnelSignal,
-  openAuthModal: () => $("authModal")?.classList.add("open"),
+  openAuthModal: () => {
+    prepareAuthModal();
+    $("authModal")?.classList.add("open");
+  },
   closeAuthModal: () => $("authModal")?.classList.remove("open")
 };
 
@@ -2724,7 +3050,7 @@ function init() {
 
   initTheme();
 
-  initFirebaseSafely();
+  startFirebase();
 
   if (appState.deployedTunnelUrl) checkBackendHealth(appState.deployedTunnelUrl);
 }

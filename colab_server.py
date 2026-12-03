@@ -41,16 +41,52 @@ _REQUIRED = {
     "num2words": "num2words",
     "transformers": "transformers>=4.50.0",
 }
-_missing = [pkg for mod, pkg in _REQUIRED.items() if importlib.util.find_spec(mod) is None]
+
+# SmolVLM2's image turn depends on the processor's tiling matching the model's
+# placeholder count exactly. Later transformers releases changed that and the
+# image path dies with a reshape error, so install the build it was written
+# against instead of accepting whatever pip resolves.
+_PINS = {"transformers": "4.50.3"}
+
+
+def _installed(name: str) -> str:
+    try:
+        from importlib.metadata import version
+
+        return version(name)
+    except Exception:
+        return ""
+
+
+def _dependency_plan() -> list:
+    plan = []
+    for module, spec in _REQUIRED.items():
+        base = spec.split(">=")[0].split("==")[0].strip()
+        pin = _PINS.get(base)
+        if importlib.util.find_spec(module) is None:
+            plan.append(f"{base}=={pin}" if pin else spec)
+        elif pin and _installed(base) != pin:
+            plan.append(f"{base}=={pin}")
+    return plan
+
+
+_installs = _dependency_plan()
 _NEEDS_DEPS = os.environ.get("TESSERACT_SKIP_LOAD") != "1" and os.environ.get("TESSERACT_FAKE_MODEL") != "1"
-if _missing and _NEEDS_DEPS:
-    print("Installing missing packages:", " ".join(_missing))
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *_missing], check=True)
+if _installs and _NEEDS_DEPS:
+    print("Installing packages:", " ".join(_installs), flush=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *_installs], check=True)
+    if "transformers" in sys.modules:
+        print(
+            "transformers was replaced in this running kernel. Restart the session, "
+            "then run this cell again so the pinned build is the one that loads.",
+            flush=True,
+        )
 
 # ----------------------------------------------------------------------------
 # 2. Imports (stdlib + web layer only; torch is imported when a model loads)
 # ----------------------------------------------------------------------------
 import base64
+import gzip
 import html as html_lib
 import io
 import json
@@ -265,7 +301,10 @@ def _fetch(url: str, data: Optional[bytes] = None, accept: str = "text/html", ua
         headers={"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9", "Accept": accept},
     )
     with urllib.request.urlopen(request, timeout=12) as response:
-        return response.read().decode("utf-8", "replace")
+        body = response.read()
+        if (response.headers.get("Content-Encoding") or "").lower() == "gzip":
+            body = gzip.decompress(body)
+        return body.decode("utf-8", "replace")
 
 
 def _parse_anchors(page: str, class_name: str, limit: int) -> List[SearchResult]:
@@ -325,9 +364,137 @@ def _search_wikipedia(query: str, limit: int) -> List[SearchResult]:
     return results
 
 
+_BING_TEXT = re.compile(r"<p[^>]*>(.*?)</p>", re.S | re.I)
+_BING_LINK = re.compile(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
+
+
+def _unwrap_bing_link(href: str) -> str:
+    """Bing wraps every result in /ck/a?...&u=a1<base64url of the real URL>."""
+    href = html_lib.unescape(href)
+    if "bing.com/ck/a" not in href:
+        return href
+    token = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("u", [""])[0]
+    if token.startswith("a1"):
+        token = token[2:]
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        return base64.urlsafe_b64decode(padded).decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def _bing_blocks(page: str) -> List[str]:
+    return [chunk[:8000] for chunk in re.split(r'<li class="b_algo"', page, flags=re.I)[1:]]
+
+
+def _parse_bing(page: str, limit: int) -> List[SearchResult]:
+    results: List[SearchResult] = []
+    for block in _bing_blocks(page):
+        link = _BING_LINK.search(block)
+        if not link:
+            continue
+        url = _unwrap_bing_link(link.group(1))
+        if not url.startswith("http"):
+            continue
+        snippet = ""
+        for para in _BING_TEXT.finditer(block):
+            snippet = _strip_tags(para.group(1))
+            if snippet:
+                break
+        domain = urllib.parse.urlparse(url).netloc.replace("www.", "")
+        results.append(SearchResult(
+            title=(_strip_tags(link.group(2)) or domain or url)[:160],
+            url=url,
+            snippet=snippet[:500],
+            domain=domain,
+        ))
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _search_bing(query: str, limit: int) -> List[SearchResult]:
+    url = "https://www.bing.com/search?" + urllib.parse.urlencode({
+        "q": query, "count": max(10, limit), "setlang": "en", "mkt": "en-US", "cc": "US",
+    })
+    return _parse_bing(_fetch(url), limit)
+
+
+def _parse_stackexchange(payload: dict, limit: int) -> List[SearchResult]:
+    results: List[SearchResult] = []
+    for item in payload.get("items", []):
+        title = _strip_tags(str(item.get("title", ""))).strip()
+        link = str(item.get("link", "")).strip()
+        if not title or not link.startswith("http"):
+            continue
+        meta = ["Stack Overflow"]
+        score = item.get("score")
+        if isinstance(score, int):
+            meta.append(f"{score} votes")
+        tags = [str(t) for t in item.get("tags", [])][:3]
+        if tags:
+            meta.append(", ".join(tags))
+        results.append(SearchResult(
+            title=title[:160],
+            url=link,
+            snippet=" · ".join(meta)[:500],
+            domain=urllib.parse.urlparse(link).netloc.replace("www.", ""),
+        ))
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _search_stackexchange(query: str, limit: int) -> List[SearchResult]:
+    url = "https://api.stackexchange.com/2.3/search/advanced?" + urllib.parse.urlencode({
+        "order": "desc", "sort": "relevance", "q": query,
+        "site": "stackoverflow", "pagesize": limit,
+    })
+    return _parse_stackexchange(json.loads(_fetch(url, accept="application/json", ua=WIKI_UA)), limit)
+
+
+_WORD = re.compile(r"[a-z0-9]{3,}")
+# Function words only: the gate has to keep enough of the query to notice that a
+# result is unrelated, so content words stay in.
+_REL_STOPWORDS = frozenset(
+    """the and for with that this from are was were you your have has had not but can could
+    would should what which when where who how why does did into about than then there their
+    them they his her she him its our out all any one two use using used please tell give
+    show make get let also just like more most some such only over under between each other
+    these those been being will shall may might must""".split()
+)
+
+
+def _query_terms(query: str) -> set:
+    return {w for w in _WORD.findall((query or "").lower()) if w not in _REL_STOPWORDS}
+
+
+def only_relevant(results: List[SearchResult], query: str, keep_ratio: float = 0.5) -> List[SearchResult]:
+    """Drop results that share almost nothing with the query.
+
+    Keyless engines sometimes answer a query with a trending page instead of
+    real results, especially from datacenter IPs. Passing those through makes
+    the model cite irrelevant sources, so a provider that cannot produce
+    matching results is reported as a failure and the next one is tried.
+    """
+    rows = list(results or [])
+    terms = _query_terms(query)
+    if not terms or not rows:
+        return rows
+    need = max(1, int(len(terms) * keep_ratio + 0.5))
+    kept = []
+    for result in rows:
+        haystack = f"{result.title} {result.snippet} {result.url}".lower()
+        if sum(1 for term in terms if term in haystack) >= need:
+            kept.append(result)
+    return kept
+
+
 SEARCH_PROVIDERS = (
     ("duckduckgo-html", _search_ddg_html),
     ("duckduckgo-lite", _search_ddg_lite),
+    ("stackoverflow", _search_stackexchange),
+    ("bing", _search_bing),
     ("wikipedia", _search_wikipedia),
 )
 
@@ -372,11 +539,17 @@ def web_search(query: str, limit: int = SEARCH_RESULTS) -> tuple[str, List[Searc
         except Exception as exc:
             failures.append(f"{name}: {type(exc).__name__}")
             continue
-        if results:
-            with _CACHE_LOCK:
-                _SEARCH_CACHE[key] = (now, name, results)
-            return name, results
-        failures.append(f"{name}: no results")
+        if not results:
+            failures.append(f"{name}: no results")
+            continue
+        relevant = only_relevant(results, query)
+        if not relevant:
+            # A trending page or unrelated filler: a later provider may answer.
+            failures.append(f"{name}: {len(results)} unrelated")
+            continue
+        with _CACHE_LOCK:
+            _SEARCH_CACHE[key] = (now, name, relevant)
+        return name, relevant
 
     raise HTTPException(status_code=502, detail="Search unavailable (" + "; ".join(failures) + ")")
 
@@ -575,19 +748,52 @@ class _Engine:
         )
         yield from self._streamer(tokenizer, kwargs)
 
-    def _prepare(self, payload: List[dict], image):
-        """Pick the model and tokenize the turn, before waiting for the slot."""
-        if image is not None or not TEXT_MODEL_ID:
-            self.load_vision()
+    def _vision_inputs(self, payload: List[dict], image):
+        """Tokenize a vision turn the way SmolVLM2 documents it.
+
+        The template carries a bare {"type": "image"} placeholder and the
+        processor does the tiling when the picture arrives as `images=[...]`.
+        The older route (tokenising through the template with the PIL object
+        still in the message) is kept as a fallback, because a transformers
+        build that cannot take `images=` is what raised a TypeError here.
+        """
+        if image is None:
             inputs = self.processor.apply_chat_template(
                 payload, add_generation_prompt=True, tokenize=True,
                 return_dict=True, return_tensors="pt",
             )
-            inputs = {
-                k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
-                for k, v in inputs.items()
-            }
-            return self.vlm, self.processor.tokenizer, inputs
+        else:
+            try:
+                prompt = self.processor.apply_chat_template(
+                    payload, add_generation_prompt=True, tokenize=False
+                )
+                inputs = self.processor(
+                    text=prompt, images=[image], return_dict=True, return_tensors="pt"
+                )
+            except (TypeError, KeyError, ValueError) as exc:
+                print(f"Image prompt fallback ({type(exc).__name__}: {exc})")
+                inputs = self.processor.apply_chat_template(
+                    payload, add_generation_prompt=True, tokenize=True,
+                    return_dict=True, return_tensors="pt",
+                )
+        moved = {}
+        for key, value in inputs.items():
+            if not hasattr(value, "to"):
+                moved[key] = value
+                continue
+            try:
+                moved[key] = value.to(self.device) if not value.is_floating_point() else value.to(
+                    self.device, dtype=self.dtype
+                )
+            except TypeError:
+                moved[key] = value.to(self.device)
+        return moved
+
+    def _prepare(self, payload: List[dict], image):
+        """Pick the model and tokenize the turn, before waiting for the slot."""
+        if image is not None or not TEXT_MODEL_ID:
+            self.load_vision()
+            return self.vlm, self.processor.tokenizer, self._vision_inputs(payload, image)
 
         self.load_text()
         if self.text_model is not None:

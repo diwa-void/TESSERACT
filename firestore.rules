@@ -1,0 +1,53 @@
+rules_version = '2';
+
+// TESSERACT cloud sync.
+//
+// users/{uid} is the account document the app writes on sign-in (uid, email,
+// verification flag, first-seen and last-seen dates). No password is ever
+// written here: Firebase Authentication stores and hashes credentials, so the
+// database holds no password field at all.
+//
+// users/{uid}/threads/{threadId} holds one chat per document. A signed-in
+// account can only read and write its own uid, so the web config being public
+// does not expose anyone else's chats. Everything else stays in the browser:
+// attachments in IndexedDB, and the tunnel URL, access token and theme in local
+// storage.
+//
+// Paste this whole file into Firebase console -> Firestore Database -> Rules,
+// then press Publish. The default rules deny all reads and writes, which shows
+// up in the app as "Firestore is blocking this account".
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    match /users/{uid} {
+      allow read, delete: if isOwner(uid);
+
+      // The document must name the account it belongs to, and a password field
+      // is refused outright.
+      allow create, update: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && !("password" in request.resource.data)
+        && !("passwordHash" in request.resource.data);
+    }
+
+    match /users/{uid}/threads/{threadId} {
+      // A user's own threads, and only those.
+      allow read, delete: if isOwner(uid);
+
+      // Keep each document named after the chat it holds, so a write cannot
+      // smuggle threads in under another id.
+      allow create, update: if isOwner(uid)
+        && request.resource.data.id == threadId;
+    }
+
+    // Everything outside /users/{uid} is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

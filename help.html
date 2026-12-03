@@ -59,6 +59,7 @@
       <a href="#attachments">Attachments</a>
       <a href="#dictation">Dictation</a>
       <a href="#themes">Themes</a>
+      <a href="#cloud-sync">Cloud sync</a>
       <a href="#troubleshooting">Troubleshooting</a>
       <a href="#privacy">Privacy</a>
       <a href="#faq">FAQ</a>
@@ -205,6 +206,25 @@
         <p>The theme applies to the whole app, including this guide, and switches before the page paints so there is no white flash.</p>
       </section>
 
+      <section class="doc-section" id="cloud-sync">
+        <h2>Cloud sync</h2>
+        <p>Chats live in this browser unless you connect a Firebase project. Sync is optional, needs no payment method, and puts the same chats on every device you sign in from.</p>
+        <ol class="steps">
+          <li>Create a project at <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">console.firebase.google.com</a>. The free Spark plan is enough.</li>
+          <li>Add a <strong>Web app</strong> (<code>&lt;/&gt;</code>) and copy the <code>firebaseConfig</code> object it shows.</li>
+          <li>Under <strong>Authentication → Sign-in method</strong>, enable <strong>Email/Password</strong>.</li>
+          <li>Under <strong>Firestore Database</strong>, create a database in native mode, then paste <code>firestore.rules</code> into the <strong>Rules</strong> tab and press <strong>Publish</strong>. The default rules deny everything, which the app reports as <em>"Firestore is blocking this account"</em>.</li>
+          <li>Back in TESSERACT, press <strong>Sync</strong> in the sidebar, paste the config and press <strong>Connect Firebase</strong>, then create your account.</li>
+        </ol>
+        <div class="facts">
+          <div class="fact"><div class="fact__label">Account</div><div class="fact__value">Kept at <code>users/{uid}</code>: email, verification, first and last sign-in. Never a password.</div></div>
+          <div class="fact"><div class="fact__label">Chats</div><div class="fact__value">One document per chat at <code>users/{uid}/threads/{threadId}</code>, readable only by that account.</div></div>
+          <div class="fact"><div class="fact__label">Stays local</div><div class="fact__value">Attachments, the tunnel address, the access token and the theme never sync.</div></div>
+        </div>
+        <p>Firebase Authentication holds the password, hashed on Google's side; the published rules refuse any document that carries a password field, and the app never sends one. The <code>firebaseConfig</code> is public by design, which is why keeping it in this browser is safe.</p>
+        <p>The first sign-in on a browser uploads the chats that only exist there, then keeps both sides in step. A newer copy in the cloud is never overwritten by an older local one. Signing out stops syncing and leaves the local chats in place.</p>
+      </section>
+
       <section class="doc-section" id="troubleshooting">
         <h2>Troubleshooting</h2>
         <table class="doc-table">
@@ -247,6 +267,14 @@
             <tr>
               <td>First reply takes minutes</td>
               <td>The model loads on first use. Later replies are much faster; a GPU runtime instead of CPU is the real fix.</td>
+            </tr>
+            <tr>
+              <td>"Firestore is blocking this account"</td>
+              <td>The database rules are still the default deny. Paste <code>firestore.rules</code> into <strong>Firestore → Rules</strong> and press Publish.</td>
+            </tr>
+            <tr>
+              <td>Sign-in says the domain isn't authorized</td>
+              <td>Add the address you opened TESSERACT from under <strong>Authentication → Settings → Authorized domains</strong>.</td>
             </tr>
           </tbody>
         </table>
