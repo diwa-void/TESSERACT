@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Vendored binaries and minified bundles: never diff them as text.
+*.woff2 binary
+*.png binary
+vendor/** -diff
+*.min.js -diff
+*.min.mjs -diff

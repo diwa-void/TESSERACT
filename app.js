@@ -1264,18 +1264,38 @@ const STOPWORDS = new Set((
 const newDocId = () => `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
+/* Readers are vendored locally when present, otherwise pulled from a CDN. Neither
+   bundle is committed: they are minified megabytes and blow up repo diffs. */
+const PDFJS_SOURCES = [
+  { mod: "./vendor/pdf.min.mjs", worker: "./vendor/pdf.worker.min.mjs" },
+  {
+    mod: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs",
+    worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs"
+  }
+];
+const MAMMOTH_SOURCES = [
+  "./vendor/mammoth.browser.min.js",
+  "https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"
+];
+
 let pdfjsPromise = null;
 function loadPdfjs() {
   if (!pdfjsPromise) {
-    pdfjsPromise = import("./vendor/pdf.min.mjs")
-      .then(mod => {
-        mod.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
-        return mod;
-      })
-      .catch(err => {
-        pdfjsPromise = null;
-        throw new Error("couldn't load the PDF reader");
-      });
+    pdfjsPromise = (async () => {
+      for (const source of PDFJS_SOURCES) {
+        try {
+          const mod = await import(source.mod);
+          mod.GlobalWorkerOptions.workerSrc = new URL(source.worker, import.meta.url).href;
+          return mod;
+        } catch {
+          /* try the next source */
+        }
+      }
+      throw new Error("couldn't load the PDF reader");
+    })().catch(err => {
+      pdfjsPromise = null;
+      throw err instanceof Error ? err : new Error("couldn't load the PDF reader");
+    });
   }
   return pdfjsPromise;
 }
@@ -1284,15 +1304,19 @@ let mammothPromise = null;
 function loadMammoth() {
   if (window.mammoth) return Promise.resolve(window.mammoth);
   if (!mammothPromise) {
-    mammothPromise = new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = new URL("./vendor/mammoth.browser.min.js", import.meta.url).href;
-      s.onload = () => (window.mammoth ? resolve(window.mammoth) : reject(new Error("couldn't load the DOCX reader")));
-      s.onerror = () => {
-        mammothPromise = null;
-        reject(new Error("couldn't load the DOCX reader"));
-      };
-      document.head.appendChild(s);
+    mammothPromise = MAMMOTH_SOURCES.reduce(
+      (chain, src) => chain.catch(() => new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = new URL(src, import.meta.url).href;
+        s.onload = () => (window.mammoth ? resolve(window.mammoth) : reject(new Error("no reader")));
+        s.onerror = () => reject(new Error("no reader"));
+        document.head.appendChild(s);
+      })),
+      Promise.reject(new Error("no reader"))
+    );
+    mammothPromise = mammothPromise.catch(() => {
+      mammothPromise = null;
+      throw new Error("couldn't load the DOCX reader");
     });
   }
   return mammothPromise;

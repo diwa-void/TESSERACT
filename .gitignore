@@ -3,3 +3,9 @@ __pycache__/
 .env
 .DS_Store
 Thumbs.db
+
+# Third-party readers are downloaded at runtime by the app; don't ship them.
+vendor/
+
+# Scratch space: attachment copies and UI backups.
+.cloud-attachments/
