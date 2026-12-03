@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#121315" />
+  <title>Help &amp; guide &middot; TESSERACT</title>
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <link rel="preload" href="./fonts/figtree-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./fonts/instrument-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <script>
+    /* Set the theme before first paint so there is no flash. */
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("tesseract_theme"); } catch (e) {}
+      if (t !== "light" && t !== "dark") {
+        t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      }
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./help.css" />
+</head>
+<body class="doc-page">
+  <header class="doc-top">
+    <a class="brand-lockup doc-brand" href="./index.html">
+      <img src="./logo.png" alt="" class="brand-mini-logo" />
+      <span class="brand-name">TESSERACT</span>
+    </a>
+    <div class="doc-top__right">
+      <a class="doc-back" href="./index.html">Back to chat</a>
+      <button
+        type="button"
+        id="themeToggleBtn"
+        class="theme-switch"
+        role="switch"
+        aria-checked="true"
+        aria-label="Dark mode"
+        title="Switch theme"
+      >
+        <span class="theme-switch__track" aria-hidden="true">
+          <svg class="theme-switch__icon theme-switch__icon--sun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="theme-switch__icon theme-switch__icon--moon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <span class="theme-switch__thumb"></span>
+        </span>
+      </button>
+    </div>
+  </header>
+
+  <main class="doc-wrap">
+    <nav class="doc-toc" aria-label="On this page">
+      <span class="doc-toc__label">On this page</span>
+      <a href="#pieces">The pieces</a>
+      <a href="#backend">Start the backend</a>
+      <a href="#connect">Connect the app</a>
+      <a href="#token">Access token</a>
+      <a href="#ask">Asking questions</a>
+      <a href="#attachments">Attachments</a>
+      <a href="#dictation">Dictation</a>
+      <a href="#themes">Themes</a>
+      <a href="#troubleshooting">Troubleshooting</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+
+    <article class="doc-body">
+      <p class="doc-eyebrow">Field guide</p>
+      <h1>Everything you need to run TESSERACT</h1>
+      <p class="doc-lede">
+        TESSERACT is a chat window with no brain of its own. The models run on your own Google Colab GPU,
+        this page talks to them through a tunnel you paste in, and every setting lives in your browser.
+        This guide covers the whole path: start the backend, connect, ask, attach, dictate and fix what breaks.
+      </p>
+
+      <section class="doc-section" id="pieces">
+        <h2>The pieces</h2>
+        <p>Three things have to line up before an answer appears.</p>
+        <div class="facts">
+          <div class="fact">
+            <div class="fact__label">This app</div>
+            <div class="fact__value">Static HTML, CSS and JS. It holds the chat history, sends requests and draws the answers.</div>
+          </div>
+          <div class="fact">
+            <div class="fact__label">Your Colab</div>
+            <div class="fact__value">One cell runs <code>colab_server.py</code>, loads the models and serves them on port 8000.</div>
+          </div>
+          <div class="fact">
+            <div class="fact__label">The tunnel</div>
+            <div class="fact__value">A public <code>https://….trycloudflare.com</code> address that forwards to your Colab. It changes every run.</div>
+          </div>
+        </div>
+        <div class="callout">
+          The app itself never calls a model directly. If the tunnel is down, the chat is offline, even with a perfect
+          frontend — that is what the status pill at the top reports.
+        </div>
+      </section>
+
+      <section class="doc-section" id="backend">
+        <h2>Start the backend in Colab</h2>
+        <ol class="steps">
+          <li>Open <a href="https://colab.research.google.com" target="_blank" rel="noopener noreferrer">Colab</a> and create a notebook, then pick <strong>Runtime → Change runtime type → T4 GPU</strong>. A CPU runtime will load the models but answers will be minutes, not seconds.</li>
+          <li>Paste the whole of <code>colab_server.py</code> into a single code cell. It is written to be one cell: it installs anything missing, loads the models, starts FastAPI and opens the tunnel.</li>
+          <li>Run the cell. The first run downloads several GB of weights, so give it time.</li>
+          <li>Wait for the banner that prints <code>TESSERACT TUNNEL URL:</code> followed by an <code>https://….trycloudflare.com</code> address. That is the address the app needs.</li>
+          <li>Leave the cell running. Closing the tab, stopping the runtime or going idle for too long kills the tunnel and the address with it.</li>
+        </ol>
+        <p>Re-running the cell is safe: if a server is already listening on the port it reuses it instead of loading a second copy of the model into VRAM.</p>
+        <h3>Optional environment variables</h3>
+        <pre><code>%env TESSERACT_TOKEN=my-secret
+%env TESSERACT_TEXT_MODEL=Qwen/Qwen2.5-3B-Instruct
+
+# then run colab_server.py</code></pre>
+        <p><code>TESSERACT_TOKEN</code> turns on the access-token check. <code>TESSERACT_TEXT_MODEL</code> picks the model used for questions without an image; set it to an empty string to answer everything with the vision model.</p>
+      </section>
+
+      <section class="doc-section" id="connect">
+        <h2>Connect the app</h2>
+        <ol class="steps">
+          <li>Open the sidebar (the menu button, top left) and find <strong>Colab tunnel</strong>.</li>
+          <li>Paste the tunnel address. The field cleans it up if you paste the whole <code>/health</code> link or forget the <code>https://</code>.</li>
+          <li>Press <strong>Connect</strong>, or press Enter in the field. The app calls <code>/health</code> once and remembers the address for next time.</li>
+        </ol>
+        <p>The pill at the top of the chat tells you where things stand:</p>
+        <table class="doc-table">
+          <thead>
+            <tr><th>Status</th><th>What it means</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Online</td><td>The Colab answered <code>/health</code>. The model name next to it is the one that will answer.</td></tr>
+            <tr><td>Connecting…</td><td>The check is in flight. Usually a second.</td></tr>
+            <tr><td>Timed out</td><td>Something is listening but did not answer in five seconds: the runtime is waking up or the model is still loading.</td></tr>
+            <tr><td>Offline</td><td>No tunnel, a dead tunnel, or a wrong address. Re-run the cell and copy the fresh URL.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="doc-section" id="token">
+        <h2>Access token</h2>
+        <p>If you set <code>TESSERACT_TOKEN</code> in Colab, the server refuses <code>/chat</code> and <code>/search</code> without a matching header. Paste the same value into <strong>Access token</strong> in the sidebar.</p>
+        <ul>
+          <li>The token is stored in this browser's local storage and sent as the <code>X-TESSERACT-Token</code> header.</li>
+          <li>It is only required when the Colab sets one. Leaving the field empty is normal for a private tunnel.</li>
+          <li>If it is missing or wrong, the reply says <em>"The backend rejected the access token"</em> — fix the field and send again.</li>
+          <li><code>/health</code> stays public on purpose, so the status pill can still say Online while chat requires the token.</li>
+        </ul>
+        <div class="callout">
+          Treat the tunnel URL and the token as one key. Anyone holding both can use your GPU quota.
+        </div>
+      </section>
+
+      <section class="doc-section" id="ask">
+        <h2>Asking questions</h2>
+        <p>Type in the composer and press <strong>Enter</strong> to send, <strong>Shift + Enter</strong> for a new line. Answers stream in as prose paragraphs, with lists only when the model actually uses them. Code blocks arrive with a language label and a Copy button.</p>
+        <p>While an answer runs, a small status line above it shows what the backend is doing — <code>Working</code>, <code>Searching the web</code>, <code>Read 4 results from wikipedia</code> — then settles to <code>Done in 1.8s</code>. The square button in the composer stops generation.</p>
+        <h3>Sources</h3>
+        <p>Web search happens automatically, decided by the backend, not by a command you type. When it helps, the answer is followed by a <strong>Sources</strong> list: numbered links with the site they came from, in the order the model was given them. Search results are cached for ten minutes, so asking twice in a row does not hammer the provider.</p>
+        <h3>Composer shortcuts</h3>
+        <table class="doc-table">
+          <thead>
+            <tr><th>Type</th><th>What you get</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>@</code></td><td>A menu of sources to attach: Photo or Documents.</td></tr>
+            <tr><td><code>/summarize</code></td><td>Turns the thread so far into a short summary.</td></tr>
+            <tr><td><code>/compare</code></td><td>Two options side by side, with pros and cons.</td></tr>
+            <tr><td><code>/draft</code></td><td>A first version of whatever you describe.</td></tr>
+            <tr><td><code>/explain</code></td><td>A plain-language walkthrough.</td></tr>
+            <tr><td><code>/tasks</code></td><td>A numbered to-do list.</td></tr>
+          </tbody>
+        </table>
+        <p>Each chat is kept in the sidebar, grouped by when you started it. <strong>New chat</strong> clears the composer and starts a fresh thread; the old one stays in the list with an × to delete it.</p>
+      </section>
+
+      <section class="doc-section" id="attachments">
+        <h2>Attachments</h2>
+        <p>Attach a file with <strong>+</strong> in the composer, by typing <code>@</code>, by pasting a screenshot, or from the suggestion cards on the home screen.</p>
+        <div class="facts">
+          <div class="fact"><div class="fact__label">Photos</div><div class="fact__value">PNG, JPG or WebP up to 6 MB. Downscaled to 1024px before upload.</div></div>
+          <div class="fact"><div class="fact__label">Documents</div><div class="fact__value">PDF, DOCX, text and code files. 5 per message, 10 per chat.</div></div>
+          <div class="fact"><div class="fact__label">Size</div><div class="fact__value">2 MB for text files, 15 MB for PDF and DOCX, 300k characters kept per document.</div></div>
+        </div>
+        <p>PDFs and DOCX are read in your browser; only the relevant excerpts are sent to the model, so a long report does not flood the context. Scanned PDFs with no text layer cannot be read — the app will say <em>"no text found (scanned PDF?)"</em>.</p>
+        <p>An attachment stays on the composer after you send, so follow-up questions keep the photo or document in context. Remove it with the × on its chip, or start a new chat, which clears the tray.</p>
+      </section>
+
+      <section class="doc-section" id="dictation">
+        <h2>Dictation</h2>
+        <p>Press the microphone in the composer and start talking. Words appear in the box as you speak, including the half-finished phrase the browser is still guessing. Press the microphone again to stop; the text stays so you can edit it before sending.</p>
+        <ul>
+          <li>Your browser does the transcription, not TESSERACT and not the Colab.</li>
+          <li>Chrome and Edge support it. Firefox does not; Safari's support varies by version.</li>
+          <li>The first use asks for microphone permission. If you deny it, the app tells you rather than failing silently.</li>
+          <li>Anything already typed stays in front of the dictation — you can dictate a continuation.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="themes">
+        <h2>Themes</h2>
+        <p>Two ways to change the look, both remembered in this browser:</p>
+        <ul>
+          <li>The <strong>switch in the top bar</strong> flips between dark and light instantly.</li>
+          <li>The sidebar's <strong>Appearance</strong> block opens when you click it and holds the same Dark/Light choice plus six accents: ice, violet, ember, mint, rose and sand. Each accent has a soft version for dark mode and a deeper version for light mode, so text and borders stay readable either way.</li>
+        </ul>
+        <p>The theme applies to the whole app, including this guide, and switches before the page paints so there is no white flash.</p>
+      </section>
+
+      <section class="doc-section" id="troubleshooting">
+        <h2>Troubleshooting</h2>
+        <table class="doc-table">
+          <thead>
+            <tr><th>Symptom</th><th>Cause and fix</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Stuck on Offline</td>
+              <td>The tunnel is dead or the URL is stale. Quick tunnels mint a new address every run — re-run the cell, copy the new URL, press Connect.</td>
+            </tr>
+            <tr>
+              <td>Connecting… then Timed out</td>
+              <td>The Colab is waking up or still loading weights. Watch the cell's output; the first request after a restart is always the slowest.</td>
+            </tr>
+            <tr>
+              <td>"The backend rejected the access token"</td>
+              <td>The Colab sets <code>TESSERACT_TOKEN</code> and the sidebar value does not match. Paste it again with no spaces.</td>
+            </tr>
+            <tr>
+              <td>"Couldn't reach the backend (HTTP 502)"</td>
+              <td>The tunnel is up but the Colab is not serving. Check the cell for a crash or a stopped runtime, then re-run it.</td>
+            </tr>
+            <tr>
+              <td>Answer ends with "cut off"</td>
+              <td>The stream dropped mid-answer. Send again, or press Retry under the reply.</td>
+            </tr>
+            <tr>
+              <td>Search step runs but there are no sources</td>
+              <td>Every search provider failed (rate limit or offline). The answer is still generated without them; the reply notes it.</td>
+            </tr>
+            <tr>
+              <td>Dictation does nothing</td>
+              <td>Use Chrome or Edge, and allow the microphone. Firefox has no speech recognition.</td>
+            </tr>
+            <tr>
+              <td>PDF is rejected</td>
+              <td>It is probably a scan with no text layer, over 15 MB, or password-protected. Those are named in the error.</td>
+            </tr>
+            <tr>
+              <td>First reply takes minutes</td>
+              <td>The model loads on first use. Later replies are much faster; a GPU runtime instead of CPU is the real fix.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="doc-section" id="privacy">
+        <h2>Privacy, briefly</h2>
+        <ul>
+          <li>Chats, the tunnel address, the token and your theme live in this browser's local storage. Clearing site data removes them.</li>
+          <li>Messages go only to the tunnel you configured. There is no TESSERACT server in between.</li>
+          <li>Files are read in the browser; only the text excerpts you send reach the model.</li>
+          <li>Cloud sync is optional and off unless you configure Firebase and sign in.</li>
+        </ul>
+        <p>The full detail is in the <a href="./privacy.html">Privacy Policy</a>, and the ground rules are in the <a href="./terms.html">Terms</a>.</p>
+      </section>
+
+      <section class="doc-section" id="faq">
+        <h2>FAQ</h2>
+        <div class="faq">
+          <details>
+            <summary>Does it work on my phone?</summary>
+            <p>Yes — open the same address, open the sidebar and connect. Dictation needs Chrome or Edge on Android; iOS Safari support for speech recognition is patchy.</p>
+          </details>
+          <details>
+            <summary>Where are my chats stored?</summary>
+            <p>In this browser, under local storage, unless you set up the optional cloud sync. Another device starts empty.</p>
+          </details>
+          <details>
+            <summary>Can I use it without the internet?</summary>
+            <p>No. The page is static, but the models run in Colab and the tunnel is a network hop. Everything except the model needs the network too.</p>
+          </details>
+          <details>
+            <summary>Can I switch models?</summary>
+            <p>Yes. Set <code>TESSERACT_TEXT_MODEL</code> before running the cell, or set it empty to route text questions to the vision model as well. The status pill shows whichever model is answering.</p>
+          </details>
+          <details>
+            <summary>Why does the Sources list sometimes appear and sometimes not?</summary>
+            <p>Search is decided per question. Time-sensitive or factual questions trigger it; greetings, code and image turns do not.</p>
+          </details>
+        </div>
+      </section>
+    </article>
+  </main>
+
+  <footer class="doc-foot">
+    <a href="./index.html">Chat</a>
+    <a href="./privacy.html">Privacy Policy</a>
+    <a href="./terms.html">Terms &amp; Conditions</a>
+  </footer>
+
+  <script>
+    (function () {
+      var KEY = "tesseract_theme";
+      var root = document.documentElement;
+      var btn = document.getElementById("themeToggleBtn");
+      var meta = document.querySelector('meta[name="theme-color"]');
+
+      function apply(theme, persist) {
+        root.setAttribute("data-theme", theme);
+        if (btn) {
+          btn.setAttribute("aria-checked", String(theme === "dark"));
+          btn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+        }
+        if (meta) meta.setAttribute("content", theme === "light" ? "#f6f5f2" : "#121315");
+        if (persist) {
+          try { localStorage.setItem(KEY, theme); } catch (e) {}
+        }
+      }
+
+      apply(root.getAttribute("data-theme") === "light" ? "light" : "dark", false);
+
+      if (btn) {
+        btn.addEventListener("click", function () {
+          apply(root.getAttribute("data-theme") === "dark" ? "light" : "dark", true);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
