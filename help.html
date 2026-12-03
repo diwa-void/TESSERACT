@@ -152,7 +152,7 @@
       <section class="doc-section" id="ask">
         <h2>Asking questions</h2>
         <p>Type in the composer and press <strong>Enter</strong> to send, <strong>Shift + Enter</strong> for a new line. Answers stream in as prose paragraphs, with lists only when the model actually uses them. Code blocks arrive with a language label and a Copy button.</p>
-        <p>While an answer runs, a small status line above it shows what the backend is doing — <code>Working</code>, <code>Searching the web</code>, <code>Read 4 results from wikipedia</code> — then settles to <code>Done in 1.8s</code>. The square button in the composer stops generation.</p>
+        <p>While an answer runs, a small status line above it shows what the backend is doing — <code>Working</code>, <code>Searching the web</code>, <code>Read 4 results from wikipedia</code> — then settles to <code>Done in 1.8s</code>. The square button in the composer stops generation and tells the Colab to stop its model, so the GPU is free for your next question.</p>
         <h3>Sources</h3>
         <p>Web search happens automatically, decided by the backend, not by a command you type. When it helps, the answer is followed by a <strong>Sources</strong> list: numbered links with the site they came from, in the order the model was given them. Search results are cached for ten minutes, so asking twice in a row does not hammer the provider.</p>
         <h3>Composer shortcuts</h3>

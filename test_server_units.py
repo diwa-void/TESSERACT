@@ -6,6 +6,7 @@ Runs without a GPU, torch, or a model:
 """
 
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -193,6 +194,46 @@ class StreamTests(unittest.TestCase):
             )))
         self.assertEqual(events[-1]["type"], "error")
         self.assertIn("generation failed", events[-1]["message"])
+
+
+class StopTests(unittest.TestCase):
+    def test_abort_ends_the_stream_and_waits_for_the_model_thread(self):
+        engine = srv._Engine()
+        calls = []
+
+        class FakeStreamer:
+            def end(self):
+                calls.append("end")
+
+        class FakeThread:
+            def join(self, timeout=None):
+                calls.append(("join", timeout))
+
+        engine._streamer_obj = FakeStreamer()
+        engine._thread = FakeThread()
+        engine.abort()
+        self.assertTrue(engine._stop.is_set())
+        self.assertEqual(calls, ["end", ("join", None)])
+        self.assertIsNone(engine._thread)
+        self.assertIsNone(engine._streamer_obj)
+
+    def test_the_model_slot_is_only_free_after_the_thread_ends(self):
+        engine = srv._Engine()
+        engine._busy.acquire()
+        self.assertFalse(engine._busy.acquire(blocking=False))
+        finishing = threading.Event()
+        done = threading.Event()
+
+        def model_thread():
+            finishing.wait(2)
+            engine._busy.release()
+            done.set()
+
+        threading.Thread(target=model_thread, daemon=True).start()
+        self.assertFalse(done.wait(0.1))
+        finishing.set()
+        self.assertTrue(done.wait(2))
+        self.assertTrue(engine._busy.acquire(blocking=False))
 
 
 if __name__ == "__main__":

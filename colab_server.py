@@ -393,9 +393,12 @@ def ground_with_sources(prompt: str, sources: List[SearchResult]) -> str:
 
 
 # ----------------------------------------------------------------------------
-# 7. Models: loaded once, lazily, behind a single generation lock
+# 7. Models: loaded once, lazily, one answer at a time
 # ----------------------------------------------------------------------------
-GEN_LOCK = threading.Lock()
+
+
+class _Stopped(Exception):
+    """Raised when the client asked the running answer to stop."""
 
 
 class _FakeEngine:
@@ -424,6 +427,9 @@ class _FakeEngine:
             time.sleep(0.01)
             yield word + " "
 
+    def abort(self) -> None:
+        """Nothing to stop: the fake engine has no model thread."""
+
 
 class _Engine:
     def __init__(self):
@@ -436,6 +442,12 @@ class _Engine:
         self.vision_name = MODEL_ID
         self.text_name = TEXT_MODEL_ID or MODEL_ID
         self._load_lock = threading.Lock()
+        # Held from the start of an answer until its model thread has ended, so
+        # two answers can never decode on the same model at once.
+        self._busy = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._streamer_obj = None
 
     def _pick_device(self):
         import torch
@@ -487,45 +499,84 @@ class _Engine:
                 self.text_name = MODEL_ID
 
     def _streamer(self, tokenizer, kwargs):
-        from transformers import TextIteratorStreamer
+        from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
-        streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
-        kwargs["streamer"] = streamer
+        stop_event = self._stop
+        stop_event.clear()
+
+        class _StopRequested(StoppingCriteria):
+            """Ends generate() at its next step after /stop or a disconnect."""
+
+            def __call__(self, input_ids, scores, **kw):
+                return stop_event.is_set()
+
         model = kwargs.pop("_model")
         failure: List[BaseException] = []
+        try:
+            streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+            kwargs["streamer"] = streamer
+            kwargs["stopping_criteria"] = StoppingCriteriaList([_StopRequested()])
 
-        def _generate():
-            # torch.inference_mode() is thread-local, so it has to be entered in
-            # this thread: from the request thread it would be ignored and the
-            # whole answer would be generated with autograd enabled.
-            import torch
+            def _generate():
+                # torch.inference_mode() is thread-local, so it has to be entered
+                # in this thread: from the request thread it would be ignored and
+                # the whole answer would be generated with autograd enabled.
+                import torch
 
-            try:
-                with torch.inference_mode():
-                    model.generate(**kwargs)
-            except BaseException as exc:  # surfaced in the consuming thread
-                failure.append(exc)
-            finally:
-                # Always close the queue, or a crashed generate() leaves the reader
-                # blocked forever instead of reporting the failure.
-                streamer.end()
+                try:
+                    with torch.inference_mode():
+                        model.generate(**kwargs)
+                except BaseException as exc:  # surfaced in the consuming thread
+                    failure.append(exc)
+                finally:
+                    # Always close the queue, or a crashed generate() leaves the
+                    # reader blocked forever instead of reporting the failure. The
+                    # slot is freed here, not by the request: a client that stops
+                    # or disappears never closes this generator, and only this
+                    # thread knows the model has really stopped.
+                    streamer.end()
+                    self._busy.release()
 
-        thread = threading.Thread(target=_generate, daemon=True)
-        thread.start()
+            thread = threading.Thread(target=_generate, daemon=True)
+            self._thread, self._streamer_obj = thread, streamer
+            thread.start()
+        except BaseException:
+            self._thread = self._streamer_obj = None
+            self._busy.release()
+            raise
+
+        stopped = False
         try:
             for chunk in streamer:
                 yield chunk
+            stopped = stop_event.is_set()
         finally:
-            thread.join(timeout=5)
+            # Never return while the model is still decoding: ask generate() to
+            # stop at its next step, then wait for the thread to exit.
+            stop_event.set()
+            thread.join()
+            self._thread = self._streamer_obj = None
 
         if failure:
             raise RuntimeError(f"generation failed: {failure[0]}") from failure[0]
-        if thread.is_alive():
-            # The stream ended while the model was still generating, so what was
-            # sent is not a finished answer and the caller must say so.
-            raise RuntimeError("generation stopped before the answer was complete")
+        if stopped:
+            raise _Stopped()
 
     def reply(self, payload: List[dict], image, max_new_tokens: int) -> Iterator[str]:
+        model, tokenizer, inputs = self._prepare(payload, image)
+        # One answer at a time: wait for the previous model thread to finish.
+        self._busy.acquire()
+        kwargs = dict(
+            **inputs,
+            _model=model,
+            do_sample=False,
+            max_new_tokens=max_new_tokens,
+            repetition_penalty=1.12,
+        )
+        yield from self._streamer(tokenizer, kwargs)
+
+    def _prepare(self, payload: List[dict], image):
+        """Pick the model and tokenize the turn, before waiting for the slot."""
         if image is not None or not TEXT_MODEL_ID:
             self.load_vision()
             inputs = self.processor.apply_chat_template(
@@ -536,37 +587,48 @@ class _Engine:
                 k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
                 for k, v in inputs.items()
             }
-            model, tokenizer = self.vlm, self.processor.tokenizer
-        else:
-            self.load_text()
-            if self.text_model is not None:
-                messages = plain_messages(payload)
-                inputs = self.text_tokenizer.apply_chat_template(
-                    messages, add_generation_prompt=True, tokenize=True,
-                    return_dict=True, return_tensors="pt",
-                )
-                inputs = {k: v.to(self.device) for k, v in inputs.items()}
-                model, tokenizer = self.text_model, self.text_tokenizer
-            else:
-                self.load_vision()
-                messages = plain_messages(payload)
-                inputs = self.processor.apply_chat_template(
-                    messages, add_generation_prompt=True, tokenize=True,
-                    return_dict=True, return_tensors="pt",
-                )
-                inputs = {
-                    k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
-                    for k, v in inputs.items()
-                }
-                model, tokenizer = self.vlm, self.processor.tokenizer
+            return self.vlm, self.processor.tokenizer, inputs
 
-        kwargs = dict(
-            _model=model,
-            do_sample=False,
-            max_new_tokens=max_new_tokens,
-            repetition_penalty=1.12,
+        self.load_text()
+        if self.text_model is not None:
+            messages = plain_messages(payload)
+            inputs = self.text_tokenizer.apply_chat_template(
+                messages, add_generation_prompt=True, tokenize=True,
+                return_dict=True, return_tensors="pt",
+            )
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
+            return self.text_model, self.text_tokenizer, inputs
+
+        self.load_vision()
+        messages = plain_messages(payload)
+        inputs = self.processor.apply_chat_template(
+            messages, add_generation_prompt=True, tokenize=True,
+            return_dict=True, return_tensors="pt",
         )
-        yield from self._streamer(tokenizer, kwargs)
+        inputs = {
+            k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
+            for k, v in inputs.items()
+        }
+        return self.vlm, self.processor.tokenizer, inputs
+
+    def abort(self) -> None:
+        """Stop the model now and wait until its thread has exited.
+
+        Starlette never closes a sync streaming generator when the client
+        disconnects, so the client also POSTs /stop: this is the deterministic
+        way to free the model when someone presses stop.
+        """
+        self._stop.set()
+        streamer = self._streamer_obj
+        if streamer is not None:
+            try:
+                streamer.end()
+            except Exception:
+                pass
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+        self._thread = self._streamer_obj = None
 
     @property
     def active_name(self) -> str:
@@ -657,17 +719,22 @@ def _reply_stream(req: ChatRequest) -> Iterator[dict]:
 
     model_name = ENGINE.vision_name if image is not None else ENGINE.text_name
     pieces: List[str] = []
-    GEN_LOCK.acquire()
     try:
         for chunk in ENGINE.reply(payload, image, req.max_new_tokens):
             if chunk:
                 pieces.append(chunk)
                 yield {"type": "delta", "text": chunk}
+    except _Stopped:
+        yield {"type": "stopped"}
+        return
     except Exception as exc:
         yield {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
         return
     finally:
-        GEN_LOCK.release()
+        # The engine serialises answers and frees the model only once its thread
+        # has really ended, so a client that stops or vanishes cannot let the
+        # next answer overlap this one.
+        ENGINE.abort()
 
     if not "".join(pieces).strip():
         # An empty run is a failed stream, not an answer: report it as an error so
@@ -707,6 +774,13 @@ def chat(req: ChatRequest, _: None = Depends(require_token)):
             yield json.dumps(event) + "\n"
 
     return StreamingResponse(ndjson(), media_type="application/x-ndjson")
+
+
+@app.post("/stop")
+def stop(_: None = Depends(require_token)):
+    """Stop the answer that is running, so the GPU is free for the next one."""
+    ENGINE.abort()
+    return {"status": "stopped"}
 
 
 # ----------------------------------------------------------------------------

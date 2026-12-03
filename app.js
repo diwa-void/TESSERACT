@@ -2703,6 +2703,16 @@ function init() {
     promptBarApi = mountPromptBar($("promptBarMount"), {
       onSend: text => sendMessage(text),
       onStop: () => {
+        const base = normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
+        if (base) {
+          // Fire and forget: the Colab stops its model thread and frees the GPU,
+          // which dropping the fetch on its own does not do.
+          fetch(`${base}/stop`, {
+            method: "POST",
+            headers: requestHeaders(),
+            keepalive: true
+          }).catch(() => {});
+        }
         activeAbortController?.abort();
       },
       onAttach: kind => $(kind === "docs" ? "docInput" : "fileInput")?.click(),

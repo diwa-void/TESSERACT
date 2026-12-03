@@ -24,7 +24,7 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 
 | Variable | Effect |
 | --- | --- |
-| `TESSERACT_TOKEN` | Requires `X-TESSERACT-Token` on `/chat` and `/search`. Paste the same value into the sidebar's **Access token** field. |
+| `TESSERACT_TOKEN` | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Paste the same value into the sidebar's **Access token** field. |
 | `TESSERACT_TEXT_MODEL` | Text model id (default `Qwen/Qwen2.5-3B-Instruct`). Set to `""` to answer text with the vision model only. |
 | `TESSERACT_FAKE_MODEL=1` | Skip the GPU and return canned text, for UI testing. |
 | `PORT` | Server port, default `8000`. |
