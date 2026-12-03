@@ -40,8 +40,9 @@ person's chat history.
 3. **Build → Authentication → Sign-in method → Email/Password → Enable.**
 4. **Build → Firestore Database → Create database**, pick **Native mode** and a region, and start in production mode.
 5. **Firestore → Rules**: paste [`firestore.rules`](./firestore.rules) and press **Publish**. The default rules deny every read and write, which the app reports as "Firestore is blocking this account".
-6. Reload the page, press **Sync**, paste the `firebaseConfig` object and press **Connect Firebase**. No source edit is needed: the config is public and is kept in this browser's local storage. Shipping it with the page works too — paste it over the placeholder `FIREBASE_CONFIG` at the top of `app.js`.
+6. Reload the page, press **Sync**, paste the `firebaseConfig` object and press **Connect Firebase**. No source edit is needed: the config is public and is kept in this browser's local storage.
 7. Create an account in the same dialog. The first sign-in on a browser uploads the chats that only exist there, then keeps both sides in step.
+8. **Second device:** press **Save firebase-config.js** in the same dialog and put the downloaded file next to `index.html`. Every device that loads the page then finds the project by itself — no pasting, no source edit. The app reads the config in this order: pasted in this browser, `firebase-config.js`, then the `FIREBASE_CONFIG` constant in `app.js`.
 
 What the database holds:
 

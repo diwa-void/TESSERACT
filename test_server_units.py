@@ -354,14 +354,40 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertEqual(calls, ["junk", "good"])
         self.assertEqual(len(results), 1)
 
-    def test_every_unrelated_provider_raises_502(self):
-        junk = [srv.SearchResult(title="Komik Ibu Dan Anak", url="https://scribd.com/a",
-                                 snippet="unduh pdf", domain="scribd.com")]
+    def test_every_provider_unrelated_falls_back_to_the_best_unfiltered_set(self):
+        weak = [srv.SearchResult(title="World Cup roundup", url="https://a.example/1",
+                                 snippet="a quiet week", domain="a.example")]
+        closer = [srv.SearchResult(title="FIFA World Cup 2026", url="https://b.example/1",
+                                   snippet="the 2026 fifa final", domain="b.example")]
 
-        def fake(query, limit):
-            return list(junk)
+        def fake_weak(query, limit):
+            return list(weak)
 
-        with mock.patch.object(srv, "SEARCH_PROVIDERS", (("junk", fake),)):
+        def fake_closer(query, limit):
+            return list(closer)
+
+        with mock.patch.object(srv, "SEARCH_PROVIDERS", (("weak", fake_weak), ("closer", fake_closer))):
+            with mock.patch.object(srv, "_SEARCH_CACHE", {}):
+                name, results = srv.web_search("who won the 2026 fifa world cup", 3)
+
+        # Nothing cleared the gate, so the closest provider wins instead of 502.
+        self.assertEqual(name, "closer")
+        self.assertEqual([r.title for r in results], ["FIFA World Cup 2026"])
+
+    def test_the_fallback_ranks_results_best_first(self):
+        rows = [
+            srv.SearchResult(title="Unrelated page", url="https://x.example/1", snippet="nothing", domain="x.example"),
+            srv.SearchResult(title="2026 FIFA World Cup", url="https://y.example/2", snippet="final", domain="y.example"),
+        ]
+
+        with mock.patch.object(srv, "SEARCH_PROVIDERS", (("junk", lambda q, l: list(rows)),)):
+            with mock.patch.object(srv, "_SEARCH_CACHE", {}):
+                _, results = srv.web_search("who won the 2026 fifa world cup", 3)
+
+        self.assertEqual(results[0].title, "2026 FIFA World Cup")
+
+    def test_no_results_anywhere_still_raises_502(self):
+        with mock.patch.object(srv, "SEARCH_PROVIDERS", (("empty", lambda q, l: []),)):
             with mock.patch.object(srv, "_SEARCH_CACHE", {}):
                 from fastapi import HTTPException
                 with self.assertRaises(HTTPException) as ctx:

@@ -469,6 +469,14 @@ def _query_terms(query: str) -> set:
     return {w for w in _WORD.findall((query or "").lower()) if w not in _REL_STOPWORDS}
 
 
+def _relevance_hits(result: SearchResult, terms) -> int:
+    """How many of the query's content words appear in one result."""
+    if not terms:
+        return 0
+    haystack = f"{result.title} {result.snippet} {result.url}".lower()
+    return sum(1 for term in terms if term in haystack)
+
+
 def only_relevant(results: List[SearchResult], query: str, keep_ratio: float = 0.5) -> List[SearchResult]:
     """Drop results that share almost nothing with the query.
 
@@ -482,12 +490,17 @@ def only_relevant(results: List[SearchResult], query: str, keep_ratio: float = 0
     if not terms or not rows:
         return rows
     need = max(1, int(len(terms) * keep_ratio + 0.5))
-    kept = []
-    for result in rows:
-        haystack = f"{result.title} {result.snippet} {result.url}".lower()
-        if sum(1 for term in terms if term in haystack) >= need:
-            kept.append(result)
-    return kept
+    return [row for row in rows if _relevance_hits(row, terms) >= need]
+
+
+def rank_by_relevance(results: List[SearchResult], query: str) -> List[SearchResult]:
+    """Best first, for the fallback when no provider clears the gate."""
+    rows = list(results or [])
+    terms = _query_terms(query)
+    if not terms:
+        return rows
+    order = sorted(enumerate(rows), key=lambda pair: (-_relevance_hits(pair[1], terms), pair[0]))
+    return [row for _, row in order]
 
 
 SEARCH_PROVIDERS = (
@@ -533,6 +546,9 @@ def web_search(query: str, limit: int = SEARCH_RESULTS) -> tuple[str, List[Searc
             return hit[1], hit[2]
 
     failures = []
+    terms = _query_terms(query)
+    best_unfiltered: Optional[tuple] = None
+    best_score = -1
     for name, provider in SEARCH_PROVIDERS:
         try:
             results = provider(query, limit)
@@ -543,13 +559,30 @@ def web_search(query: str, limit: int = SEARCH_RESULTS) -> tuple[str, List[Searc
             failures.append(f"{name}: no results")
             continue
         relevant = only_relevant(results, query)
-        if not relevant:
-            # A trending page or unrelated filler: a later provider may answer.
-            failures.append(f"{name}: {len(results)} unrelated")
-            continue
+        if relevant:
+            with _CACHE_LOCK:
+                _SEARCH_CACHE[key] = (now, name, relevant)
+            return name, relevant
+        # A trending page or unrelated filler: a later provider may answer, but
+        # remember the closest set so a weak answer can still cite something.
+        failures.append(f"{name}: {len(results)} unrelated")
+        score = sum(_relevance_hits(result, terms) for result in results)
+        if best_unfiltered is None or score > best_score:
+            best_unfiltered = (name, rank_by_relevance(results, query))
+            best_score = score
+
+    if best_unfiltered is not None:
+        # Nothing passed the gate, but returning no sources at all is worse than
+        # returning the closest matches: the answer can still cite and the user
+        # can see where they came from.
+        name, ranked = best_unfiltered
+        print(
+            f"Search: nothing passed the relevance gate, falling back to unfiltered {name} results",
+            flush=True,
+        )
         with _CACHE_LOCK:
-            _SEARCH_CACHE[key] = (now, name, relevant)
-        return name, relevant
+            _SEARCH_CACHE[key] = (now, name, ranked)
+        return name, ranked
 
     raise HTTPException(status_code=502, detail="Search unavailable (" + "; ".join(failures) + ")")
 

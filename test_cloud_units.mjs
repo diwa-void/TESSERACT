@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
   authErrorMessage,
+  configModuleSource,
   describeConfig,
   isPlaceholderConfig,
   parseFirebaseConfig,
@@ -107,6 +108,26 @@ test("a placeholder config means sync stays off", () => {
 test("describes the project it points at", () => {
   assert.equal(describeConfig(GOOD), "tess-123");
   assert.equal(describeConfig(null), "");
+});
+
+// ------------------------------------------------------- sharing the config
+
+test("the shareable module parses back into the same config", () => {
+  const source = configModuleSource({ ...GOOD, extra: "dropped" });
+  assert.match(source, /^\/\//);
+  assert.match(source, /export default \{/);
+  assert.deepEqual(parseFirebaseConfig(source), GOOD);
+});
+
+test("the shareable module carries no secret and no junk keys", () => {
+  const source = configModuleSource({ ...GOOD, measurementId: "G-1", password: "nope" });
+  assert.equal(source.includes("nope"), false);
+  assert.equal(source.includes("password"), false);
+  assert.equal(source.includes("G-1"), true);
+});
+
+test("an empty config still yields a readable file", () => {
+  assert.match(configModuleSource(null), /export default \{\}/);
 });
 
 // ------------------------------------------------------------- auth messages

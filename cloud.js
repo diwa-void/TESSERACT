@@ -99,6 +99,26 @@ export function describeConfig(cfg) {
   return cfg.projectId;
 }
 
+/**
+ * The same config as a module every device can load.
+ *
+ * Dropping this file next to index.html means a second device finds the project
+ * by itself instead of asking for the config again. It is a public web config,
+ * not a secret, so committing it is fine.
+ */
+export function configModuleSource(cfg) {
+  const clean = {};
+  for (const key of KNOWN_KEYS) {
+    if (cfg && typeof cfg[key] === "string" && cfg[key]) clean[key] = cfg[key];
+  }
+  return (
+    "// TESSERACT Firebase project.\n" +
+    "// Keep this file next to index.html so every device finds the same project.\n" +
+    "// It is a public web config, safe to commit; it contains no credentials.\n\n" +
+    `export default ${JSON.stringify(clean, null, 2)};\n`
+  );
+}
+
 function codeOf(err) {
   const code = String(err?.code ?? "").trim();
   if (code) return code.replace(/^(?:auth|firestore)\//, "").toLowerCase();

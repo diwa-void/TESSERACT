@@ -3,6 +3,7 @@ import {
   CONFIG_KEY,
   MIGRATION_KEY,
   authErrorMessage,
+  configModuleSource,
   describeConfig,
   isPlaceholderConfig,
   parseFirebaseConfig,
@@ -40,10 +41,49 @@ function storedFirebaseConfig() {
   }
 }
 
-// A saved config wins over the constant above, so connecting a project in the
-// UI never needs a source edit.
-function activeFirebaseConfig() {
-  return storedFirebaseConfig() || (isPlaceholderConfig(FIREBASE_CONFIG) ? null : FIREBASE_CONFIG);
+let resolvedConfig = null;
+let resolvedConfigSource = "";
+let configLoad = null;
+let hostedConfigLoad = null;
+
+/* An optional firebase-config.js next to index.html, so a second device finds
+   the same project instead of asking for the config again. Resolved at runtime:
+   a missing file is just a failed import. */
+function hostedFirebaseConfig() {
+  if (!hostedConfigLoad) {
+    const url = new URL("./firebase-config.js", import.meta.url).href;
+    hostedConfigLoad = import(url)
+      .then(mod => parseFirebaseConfig(JSON.stringify(mod?.default ?? mod)))
+      .catch(() => null);
+  }
+  return hostedConfigLoad;
+}
+
+/* Where the project config comes from, in order: pasted in this browser, the
+   firebase-config.js file the site ships, then the constant above. */
+async function loadActiveConfig() {
+  if (!configLoad) {
+    configLoad = (async () => {
+      const stored = storedFirebaseConfig();
+      if (stored) return { config: stored, source: "this browser" };
+      const hosted = await hostedFirebaseConfig();
+      if (hosted) return { config: hosted, source: "firebase-config.js" };
+      if (!isPlaceholderConfig(FIREBASE_CONFIG)) return { config: FIREBASE_CONFIG, source: "app.js" };
+      return { config: null, source: "" };
+    })().then(result => {
+      resolvedConfig = result.config;
+      resolvedConfigSource = result.source;
+      return result.config;
+    });
+  }
+  return configLoad;
+}
+
+function forgetLoadedConfig() {
+  configLoad = null;
+  hostedConfigLoad = null;
+  resolvedConfig = null;
+  resolvedConfigSource = "";
 }
 
 const STORAGE_KEY = "tesseract_ui_v3_sessions";
@@ -2065,14 +2105,14 @@ async function applyAuthState(user) {
       unsubCloud = null;
     }
     if ($("userEmailDisplay")) $("userEmailDisplay").textContent = "Guest mode";
-    setSyncStatus(activeFirebaseConfig() ? "Sign in to sync" : "Local storage", false);
+    setSyncStatus(resolvedConfig ? "Sign in to sync" : "Local storage", false);
     if ($("authActionBtn")) $("authActionBtn").textContent = "Sync";
     loadLocal();
   }
 }
 
 async function startFirebase() {
-  const config = activeFirebaseConfig();
+  const config = await loadActiveConfig();
   if (!config) {
     setSyncStatus("Local storage", false);
     loadLocal();
@@ -2096,15 +2136,19 @@ async function startFirebase() {
   return true;
 }
 
-function prepareAuthModal() {
-  const config = activeFirebaseConfig();
+async function prepareAuthModal() {
+  const config = await loadActiveConfig();
   const setup = $("firebaseSetup");
   const credentials = $("authCredentials");
   if (setup) setup.hidden = !!config;
   if (credentials) credentials.hidden = !config;
   setAuthError("");
   const note = $("firebaseProjectNote");
-  if (note) note.textContent = config ? `Project: ${describeConfig(config)}` : "";
+  if (note) {
+    note.textContent = config
+      ? `Project: ${describeConfig(config)}${resolvedConfigSource ? ` \u00b7 from ${resolvedConfigSource}` : ""}`
+      : "";
+  }
   if (!config) {
     const input = $("firebaseConfigInput");
     if (input && !input.value.trim()) {
@@ -2793,13 +2837,13 @@ function bindEvents() {
   };
 
   if ($("authActionBtn")) {
-    $("authActionBtn").onclick = () => {
+    $("authActionBtn").onclick = async () => {
       if (appState.user && auth && fbMod) {
         fbMod.signOut(auth).catch(err => showNotice(authErrorMessage(err)));
         return;
       }
-      prepareAuthModal();
       $("authModal")?.classList.add("open");
+      await prepareAuthModal();
     };
   }
   if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
@@ -2832,12 +2876,13 @@ function bindEvents() {
         fbMod = null;
         firebaseLoading = null;
         firebaseWatching = false;
+        forgetLoadedConfig();
         const ready = await startFirebase();
         if (!ready) {
           setAuthError("Saved, but Firebase didn't start. Check the config and save it again.");
           return;
         }
-        prepareAuthModal();
+        await prepareAuthModal();
         showNotice(`Connected to ${describeConfig(config)}`, 4000);
       } finally {
         authBusy(false);
@@ -2860,10 +2905,30 @@ function bindEvents() {
       fbMod = null;
       firebaseLoading = null;
       firebaseWatching = false;
+      forgetLoadedConfig();
       if ($("firebaseConfigInput")) $("firebaseConfigInput").value = "";
-      prepareAuthModal();
-      setSyncStatus("Local storage", false);
-      loadLocal();
+      // Reveals firebase-config.js again when the site ships one.
+      await startFirebase();
+      await prepareAuthModal();
+    };
+  }
+
+  if ($("downloadFirebaseConfigBtn")) {
+    $("downloadFirebaseConfigBtn").onclick = async () => {
+      const config = await loadActiveConfig();
+      if (!config) {
+        setAuthError("Connect a Firebase project first.");
+        return;
+      }
+      // The file that lets the next device skip the paste entirely.
+      const blob = new Blob([configModuleSource(config)], { type: "text/javascript" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "firebase-config.js";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showNotice("Saved firebase-config.js — put it next to index.html", 6000);
     };
   }
 
@@ -3006,9 +3071,9 @@ window.tesseractUI = {
   closeDrawer,
   createNewSession,
   deployTunnelSignal,
-  openAuthModal: () => {
-    prepareAuthModal();
+  openAuthModal: async () => {
     $("authModal")?.classList.add("open");
+    await prepareAuthModal();
   },
   closeAuthModal: () => $("authModal")?.classList.remove("open")
 };

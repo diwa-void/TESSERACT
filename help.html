@@ -221,7 +221,10 @@
           <div class="fact"><div class="fact__label">Chats</div><div class="fact__value">One document per chat at <code>users/{uid}/threads/{threadId}</code>, readable only by that account.</div></div>
           <div class="fact"><div class="fact__label">Stays local</div><div class="fact__value">Attachments, the tunnel address, the access token and the theme never sync.</div></div>
         </div>
-        <p>Firebase Authentication holds the password, hashed on Google's side; the published rules refuse any document that carries a password field, and the app never sends one. The <code>firebaseConfig</code> is public by design, which is why keeping it in this browser is safe.</p>
+        <h3>A second device</h3>
+        <p>Pasting the config again on every computer is avoidable: press <strong>Save firebase-config.js</strong> in the Sync dialog and put the downloaded file next to <code>index.html</code>. Each device that loads the page finds the project on its own and only asks you to sign in.</p>
+        <p>The app looks for a project in this order: a config pasted in this browser, then <code>firebase-config.js</code>, then the <code>FIREBASE_CONFIG</code> constant in <code>app.js</code>. The Sync dialog says which one it is using under the project name.</p>
+        <p>Firebase Authentication holds the password, hashed on Google's side; the published rules refuse any document that carries a password field, and the app never sends one. The <code>firebaseConfig</code> is public by design, which is why keeping it in this browser — or in that file — is safe.</p>
         <p>The first sign-in on a browser uploads the chats that only exist there, then keeps both sides in step. A newer copy in the cloud is never overwritten by an older local one. Signing out stops syncing and leaves the local chats in place.</p>
       </section>
 
