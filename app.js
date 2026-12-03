@@ -1339,6 +1339,7 @@ function createThoughtLineElement({
 
   let traceEl = null;
   let stepsBox = null;
+  const trace = [];
 
   const syncOpen = () => {
     const show = open && hasTrace;
@@ -1377,6 +1378,7 @@ function createThoughtLineElement({
   };
 
   const pushStep = text => {
+    trace.push(text);
     ensureTrace();
     const prev = stepsBox.lastElementChild;
     if (prev && !prev.hasAttribute("data-done")) markDone(prev);
@@ -1409,6 +1411,7 @@ function createThoughtLineElement({
   return {
     element: root,
     pushStep,
+    getSteps: () => trace.slice(),
     getElapsed() {
       return Number(((performance.now() - startedAt) / 1000).toFixed(1));
     },
@@ -1451,7 +1454,7 @@ const PB_SOURCES = [
   { key: "files", name: "Photos & files", description: "Upload from this device", attach: true },
   { key: "web", name: "Web search", description: "Ground the reply in live results", prefix: "@web " }
 ];
-const PB_COMMANDS = [];
+
 function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   if (!mountEl) return null;
   mountEl.innerHTML = `
@@ -1481,9 +1484,9 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   const pbSendBtn = mountEl.querySelector("#pbSendBtn");
   const pbGlyphPath = mountEl.querySelector("#pbGlyphPath");
 
-  let menuKind = null;
+  let menuOpen = false;
   let activeIdx = 0;
-  const lastIndexByKind = { at: 0, slash: 0 };
+  let lastIndex = 0;
   let busy = false;
   let hasAttachment = false;
   let listening = false;
@@ -1502,16 +1505,16 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
   };
 
   const closeMenu = () => {
-    menuKind = null;
+    menuOpen = false;
     pbMenu.style.display = "none";
     pbMenu.innerHTML = "";
     pbPlusBtn.removeAttribute("data-on");
   };
 
   const parseToken = text => {
-    const m = /(^|\s)([@/])([\w-]*)$/.exec(text);
+    const m = /(^|\s)@([\w-]*)$/.exec(text);
     if (!m) return null;
-    return { kind: m[2] === "@" ? "at" : "slash", query: m[3].toLowerCase(), start: m.index + m[1].length };
+    return { query: m[2].toLowerCase(), start: m.index + m[1].length };
   };
 
   const glideToIndex = idx => {
@@ -1519,29 +1522,26 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     const indicator = pbMenu.querySelector(".prompt-bar__glide-indicator");
     if (!rows.length || !indicator) return;
     activeIdx = clampNum(idx, 0, rows.length - 1);
-    if (menuKind) lastIndexByKind[menuKind] = activeIdx;
+    lastIndex = activeIdx;
     rows.forEach((r, i) => r.setAttribute("data-active", String(i === activeIdx)));
     const targetRow = rows[activeIdx];
     indicator.style.transform = `translateY(${targetRow.offsetTop - 6}px)`;
     indicator.style.height = `${targetRow.offsetHeight}px`;
   };
 
-  const renderMenu = (kind, queryStr = "") => {
-    menuKind = kind;
+  const renderMenu = (queryStr = "") => {
+    menuOpen = true;
     pbMenu.style.display = "block";
-    pbMenu.setAttribute("data-kind", kind);
-    pbPlusBtn.toggleAttribute("data-on", kind === "at");
+    pbPlusBtn.setAttribute("data-on", "");
 
-    const items = kind === "at"
-      ? PB_SOURCES.filter(s => s.name.toLowerCase().includes(queryStr))
-      : PB_COMMANDS.filter(c => c.name.replace(/^\//, "").toLowerCase().startsWith(queryStr));
+    const items = PB_SOURCES.filter(s => s.name.toLowerCase().includes(queryStr));
 
     if (!items.length) {
       pbMenu.innerHTML = `<div class="prompt-bar__empty">No matches for “${escapeHtml(queryStr)}”</div>`;
       return;
     }
 
-    const startIdx = Math.min(lastIndexByKind[kind] ?? 0, items.length - 1);
+    const startIdx = Math.min(lastIndex, items.length - 1);
 
     pbMenu.innerHTML = `
       <div class="prompt-bar__glide-indicator" aria-hidden="true"></div>
@@ -1561,18 +1561,10 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
         const chosen = items[idx];
         const tok = parseToken(pbInput.value);
         const head = tok ? pbInput.value.slice(0, tok.start) : pbInput.value;
-        lastIndexByKind[kind] = idx;
-        if (chosen.attach) {
-          pbInput.value = head;
-          closeMenu();
-          onAttach?.();
-        } else if (kind === "at") {
-          pbInput.value = `${head}${chosen.prefix || `@${chosen.name} `}`;
-          closeMenu();
-        } else {
-          pbInput.value = `${head}${chosen.name} `;
-          closeMenu();
-        }
+        lastIndex = idx;
+        pbInput.value = chosen.attach ? head : `${head}${chosen.prefix}`;
+        closeMenu();
+        if (chosen.attach) onAttach?.();
         autoResizeInput();
         updateSendState();
         pbInput.focus();
@@ -1604,13 +1596,13 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     dismissed = false;
     autoResizeInput();
     updateSendState();
-    const tok = !dismissed ? parseToken(pbInput.value) : null;
-    if (tok && !(tok.kind === "slash" && !PB_COMMANDS.length)) renderMenu(tok.kind, tok.query);
-    else if (menuKind === "at" || menuKind === "slash") closeMenu();
+    const tok = dismissed ? null : parseToken(pbInput.value);
+    if (tok) renderMenu(tok.query);
+    else if (menuOpen) closeMenu();
   });
 
   pbInput.addEventListener("keydown", e => {
-    if (menuKind) {
+    if (menuOpen) {
       const rows = pbMenu.querySelectorAll(".prompt-bar__row");
       if (e.key === "ArrowDown" && rows.length) {
         e.preventDefault();
@@ -1637,7 +1629,7 @@ function mountPromptBar(mountEl, { onSend, onStop, onAttach }) {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); triggerSend(); }
   });
 
-  pbPlusBtn.addEventListener("click", () => (menuKind === "at" ? closeMenu() : renderMenu("at", "")));
+  pbPlusBtn.addEventListener("click", () => (menuOpen ? closeMenu() : renderMenu("")));
   pbSendBtn.addEventListener("click", triggerSend);
   pbField.addEventListener("click", e => { if (e.target === pbField) pbInput.focus(); });
   document.addEventListener("pointerdown", e => { if (!pbRoot.contains(e.target)) closeMenu(); });
@@ -1819,15 +1811,22 @@ function getActiveSession() {
 function openDrawer() {
   $("sidebar")?.classList.add("open");
   $("drawerBackdrop")?.classList.add("open");
-  $("menuToggleBtn")?.classList.remove("collapsed");
   $("menuToggleBtn")?.setAttribute("aria-expanded", "true");
 }
 
 function closeDrawer() {
   $("sidebar")?.classList.remove("open");
   $("drawerBackdrop")?.classList.remove("open");
-  $("menuToggleBtn")?.classList.add("collapsed");
   $("menuToggleBtn")?.setAttribute("aria-expanded", "false");
+}
+
+const isDockWide = () => window.matchMedia("(min-width: 900px)").matches;
+
+function setSidebarCollapsed(collapsed) {
+  $("sidebar")?.classList.remove("open");
+  $("drawerBackdrop")?.classList.remove("open");
+  document.querySelector(".app-shell")?.classList.toggle("sidebar-collapsed", collapsed);
+  $("menuToggleBtn")?.setAttribute("aria-expanded", String(!collapsed));
 }
 
 function saveLocalSessions() {
@@ -1960,6 +1959,14 @@ async function initFirebaseSafely() {
   }
 }
 
+function domainOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
 async function searchWeb(base, query, limit = 4) {
   const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(query)}&limit=${limit}`, 12000);
   if (!res.ok) {
@@ -1979,10 +1986,7 @@ async function searchWeb(base, query, limit = 4) {
       title: String(r.title).slice(0, 120),
       url: String(r.url),
       snippet: String(r.snippet || "").slice(0, 500),
-      domain: (() => {
-        try { return new URL(r.url).hostname.replace(/^www\./, ""); }
-        catch { return ""; }
-      })()
+      domain: domainOf(r.url)
     }));
 }
 
@@ -2151,7 +2155,7 @@ function renderMessages() {
       const settledThought = createThoughtLineElement({
         label: "Working…",
         doneLabel: "Done in",
-        steps: [],
+        steps: m.thought.steps || [],
         working: false,
         elapsedSec: m.thought.elapsedSec || 0,
         showTimer: true
@@ -2282,8 +2286,9 @@ async function retryLastMessage() {
 
 async function sendMessage(rawText, meta = {}, payloadOverride = null) {
   const raw = (rawText || "").trim();
-  const wantsWeb = /^@web\b\s*/i.test(raw);
-  const trimmed = wantsWeb ? raw.replace(/^@web\b\s*/i, "").trim() : raw;
+  const webToken = /(^|\s)@web\b\s*/i;
+  const wantsWeb = webToken.test(raw);
+  const trimmed = (wantsWeb ? raw.replace(webToken, "$1") : raw).replace(/[ \t]{2,}/g, " ").trim();
   const webQuery = wantsWeb ? trimmed : "";
   const file = appState.attachedFile;
   const sess = getActiveSession();
@@ -2441,7 +2446,7 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
       role: "assistant",
       content: accumulatedReply || "(Empty response)",
       meta: `${finalElapsed.toFixed(1)}s`,
-      thought: { elapsedSec: finalElapsed },
+      thought: { elapsedSec: finalElapsed, steps: thought.getSteps() },
       sources: sources.length ? sources : undefined
     });
     await persistSession(sess);
@@ -2471,11 +2476,23 @@ async function sendMessage(rawText, meta = {}, payloadOverride = null) {
 function bindEvents() {
   if ($("menuToggleBtn")) {
     $("menuToggleBtn").onclick = () => {
+      if (isDockWide()) {
+        setSidebarCollapsed(false);
+        return;
+      }
       if ($("sidebar")?.classList.contains("open")) closeDrawer();
       else openDrawer();
     };
   }
-  if ($("closeDrawerBtn")) $("closeDrawerBtn").onclick = closeDrawer;
+  if ($("closeDrawerBtn")) {
+    $("closeDrawerBtn").onclick = () => {
+      if (isDockWide()) {
+        setSidebarCollapsed(true);
+        return;
+      }
+      closeDrawer();
+    };
+  }
   if ($("drawerBackdrop")) $("drawerBackdrop").onclick = closeDrawer;
   if ($("newChatBtn")) $("newChatBtn").onclick = createNewSession;
 

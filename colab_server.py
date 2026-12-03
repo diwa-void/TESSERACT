@@ -163,7 +163,6 @@ def _fetch(url: str, data: Optional[bytes] = None, accept: str = "text/html") ->
             "User-Agent": SEARCH_UA,
             "Accept-Language": "en-US,en;q=0.9",
             "Accept": accept,
-            "Referer": "https://duckduckgo.com/",
         },
     )
     with urllib.request.urlopen(request, timeout=12) as response:

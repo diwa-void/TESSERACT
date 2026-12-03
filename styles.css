@@ -154,8 +154,7 @@ aside.sidebar.open {
   .drawer-backdrop {
     display: none !important;
   }
-  #menuToggleBtn,
-  #closeDrawerBtn {
+  #menuToggleBtn {
     display: none;
   }
   aside.sidebar {
@@ -172,6 +171,17 @@ aside.sidebar.open {
   }
   .topbar-spacer {
     display: none;
+  }
+
+  /* Collapsed from the sidebar's own close button; the header toggle brings it back. */
+  .app-shell.sidebar-collapsed aside.sidebar {
+    display: none;
+  }
+  .app-shell.sidebar-collapsed #menuToggleBtn {
+    display: flex;
+  }
+  .app-shell.sidebar-collapsed .topbar-spacer {
+    display: block;
   }
 }
 
@@ -1336,11 +1346,6 @@ aside.sidebar.open {
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.58), var(--specular);
   transform-origin: bottom left;
   animation: prompt-bar-pop 180ms var(--pb-ease-out) both;
-}
-
-.prompt-bar__menu[data-kind='model'] {
-  left: 38px;
-  width: 196px;
 }
 
 .prompt-bar__glide-indicator {
