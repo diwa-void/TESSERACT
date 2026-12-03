@@ -2583,6 +2583,14 @@ function bindEvents() {
       closeDrawer();
     }
   });
+
+  // Quick tunnels die while the tab is in the background, so the pill would keep
+  // claiming Online. Re-check whenever the tab comes back into view.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (appState.isGenerating) return;
+    if (appState.deployedTunnelUrl) checkBackendHealth(appState.deployedTunnelUrl);
+  });
 }
 
 const THEME_KEY = "tesseract_theme";
