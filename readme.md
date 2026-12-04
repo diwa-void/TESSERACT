@@ -1,86 +1,180 @@
 # TESSERACT
 
-A self-hosted chat interface backed by `HuggingFaceTB/SmolVLM2-2.2B-Instruct` (vision) and a small text model for plain questions, running on a Google Colab GPU behind a Cloudflare tunnel.
+A self-hosted chat UI that runs its model on **your own Colab GPU**. No API key, no per-token bill: one Python file starts FastAPI behind a Cloudflare quick tunnel, and the static page in `frontend/` talks to it.
 
-## What it is
+Models: `HuggingFaceTB/SmolVLM2-2.2B-Instruct` for photos and images, `Qwen/Qwen2.5-3B-Instruct` for plain text.
 
-- **`index.html` / `app.js` / `styles.css`** — a single-page chat UI. No build step, no framework, no bundler.
-- **`fonts/`** — self-hosted Figtree, Instrument Serif and JetBrains Mono, so the page needs no font CDN.
-- **`vendor/`** — pdf.js and mammoth, used in the browser to read PDF and DOCX attachments. Nothing is uploaded for extraction; only the excerpts are sent.
-- **`colab_server.py`** — one file you paste into a Colab cell. Installs what's missing, loads the models, serves FastAPI on port `8000`, and opens a quick tunnel that prints a public URL.
-- **`test_server_units.py`** — unit tests for the pure backend helpers.
-- **`tesseract_client.py` / `cli_chat.py` / `test_client.py`** — small Python clients for the same API.
+```
+ frontend/ (static files)  ──HTTPS──►  trycloudflare tunnel  ──►  Colab: FastAPI + transformers
+   index.html / app.js                                            backend/colab_server.py
+```
 
-## Run it
+## Quick start
 
-1. Open Colab, choose a **T4 GPU** runtime, and run `colab_server.py` in one cell.
-2. Copy the `https://….trycloudflare.com` URL it prints.
-3. Serve this folder (for example `python -m http.server 8080`) and open it, or host the static files anywhere.
-4. Paste the URL into **Colab tunnel URL** in the sidebar and press **Connect**.
+1. **Backend.** Open [Colab](https://colab.research.google.com), pick **Runtime → Change runtime type → T4 GPU**, paste the whole of [`backend/colab_server.py`](./backend/colab_server.py) into one cell and run it. The first run downloads several GB of weights.
+2. **Tunnel URL.** Wait for the banner line `TESSERACT TUNNEL URL:` and copy the `https://….trycloudflare.com` address under it.
+3. **Frontend.** Serve the frontend folder — `python -m http.server 8080 --directory frontend` — open <http://localhost:8080>, paste the URL into **Colab tunnel URL** in the sidebar and press **Connect**. The status dot turns green and `/health` is shown.
 
-Re-running the cell is safe: an existing server on the port is reused instead of loading a second copy of the model.
+Re-running the cell is safe: an existing server on the port is reused instead of loading a second copy of the model. The tunnel URL changes every time Colab starts a fresh runtime, so re-paste it when it does (or use `TESSERACT_NO_TUNNEL=1` behind your own tunnel).
 
-### Optional Colab settings
+## `backend/`
 
-| Variable | Effect |
+`colab_server.py` is one file, written to be a single Colab cell: it installs what is missing, loads the models, starts FastAPI on port `8000` and opens the quick tunnel.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `TESSERACT_TOKEN` | *(empty)* | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Paste the same value into the sidebar's **Access token** field. |
+| `TESSERACT_TEXT_MODEL` | `Qwen/Qwen2.5-3B-Instruct` | Text model for turns without an image. Set to `""` to answer everything with the vision model. |
+| `TESSERACT_FAKE_MODEL` | *(off)* | `1` skips the GPU and returns canned text, for UI work. |
+| `TESSERACT_SKIP_LOAD` | *(off)* | `1` starts the API without loading weights; used by the unit tests. |
+| `TESSERACT_NO_TUNNEL` | *(off)* | `1` skips the quick tunnel when you already expose the port yourself. |
+| `PORT` | `8000` | Server port. |
+
+| Route | Purpose |
 | --- | --- |
-| `TESSERACT_TOKEN` | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Paste the same value into the sidebar's **Access token** field. |
-| `TESSERACT_TEXT_MODEL` | Text model id (default `Qwen/Qwen2.5-3B-Instruct`). Set to `""` to answer text with the vision model only. |
-| `TESSERACT_FAKE_MODEL=1` | Skip the GPU and return canned text, for UI testing. |
-| `PORT` | Server port, default `8000`. |
+| `GET /health` | Status, model ids, CUDA availability, search providers, whether a token is required. |
+| `POST /chat` | Answer. JSON in (`messages`, optional `image_base64`, `max_new_tokens`, `stream`, `search`) and either JSON or an SSE stream out. |
+| `GET /search?q=` | The web search the app would run, with ranked results. |
+| `POST /stop` | Cancels the answer currently generating. |
+
+`backend/clients/` holds a dependency-free client for the same API and a terminal chat built on it — see [Clients](#clients).
+
+## `frontend/`
+
+No build step, no framework, no bundler: the folder is served as-is, and every reference inside it is a `./`-relative path.
+
+| Path | What it is |
+| --- | --- |
+| `index.html` / `styles.css` / `app.js` | The chat app. `app.js` is the whole client: rendering, streaming, attachments, themes, dictation. |
+| `cloud.js` | Optional Firebase accounts and chat sync. |
+| `help.html` / `help.css` | The in-app guide, linked from the sidebar. |
+| `terms.html` / `privacy.html` / `legal.css` | The legal pages, also linked from the sidebar. |
+| `fonts/` | Self-hosted Figtree, Instrument Serif and JetBrains Mono — no font CDN. |
+| `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Gitignored; the app falls back to a CDN if the folder is missing. |
+| `logo.png` | The brand mark, used as the icon, the sidebar brand and a CSS mask. |
+
+What stays on the machine: chats (localStorage plus IndexedDB for attachments), the tunnel URL, the access token, the theme and the accent colour. Only chat text and image attachments are ever sent to the tunnel, and only chat text reaches Firebase when sync is on.
+
+| Key | Holds |
+| --- | --- |
+| `tesseract_ui_v3_tunnel` / `tesseract_ui_v3_token` / `tesseract_ui_v3_sessions` | Tunnel URL, access token, chat list. |
+| `tesseract_theme` / `tesseract_accent` | Dark or light, and one of six accents: ice, violet, ember, mint, rose, sand. |
+| `tesseract_firebase_config_v1` / `tesseract_cloud_migrated_v1` | Pasted Firebase config, and whether this browser has already uploaded its chats. |
+| IndexedDB `tesseract_docs` | Attachment copies, so a photo or document survives a reload. |
 
 ## Cloud sync (optional)
 
-Chats stay in the browser unless you connect a Firebase project. The Spark plan
-needs no payment method, and its free Firestore quota is far more than one
-person's chat history.
+Chats stay in the browser unless you connect a Firebase project. The Spark plan needs no payment method and its free Firestore quota is far more than one person's history.
 
 1. Create a project in the [Firebase console](https://console.firebase.google.com/) on the **Spark** plan.
-2. Add a **Web app** (`</>`) and copy the `firebaseConfig` object it shows.
+2. Add a **Web app** (`</>`) and copy the `firebaseConfig` object.
 3. **Build → Authentication → Sign-in method → Email/Password → Enable.**
-4. **Build → Firestore Database → Create database**, pick **Native mode** and a region, and start in production mode.
+4. **Build → Firestore Database → Create database**, Native mode.
 5. **Firestore → Rules**: paste [`firestore.rules`](./firestore.rules) and press **Publish**. The default rules deny every read and write, which the app reports as "Firestore is blocking this account".
-6. Reload the page, press **Sync**, paste the `firebaseConfig` object and press **Connect Firebase**. No source edit is needed: the config is public and is kept in this browser's local storage.
+6. Reload the page, press **Sync**, paste the config and press **Connect Firebase**. No source edit is needed.
 7. Create an account in the same dialog. The first sign-in on a browser uploads the chats that only exist there, then keeps both sides in step.
-8. **Second device:** press **Save firebase-config.js** in the same dialog and put the downloaded file next to `index.html`. Every device that loads the page then finds the project by itself — no pasting, no source edit. The app reads the config in this order: pasted in this browser, `firebase-config.js`, then the `FIREBASE_CONFIG` constant in `app.js`.
+8. **Second device:** press **Save firebase-config.js** and put the downloaded file in `frontend/`, next to `index.html`. Every device that loads the page then finds the project by itself.
 
-What the database holds:
+The config is resolved in this order: pasted in this browser, `firebase-config.js`, then the `FIREBASE_CONFIG` constant in `app.js`.
 
 | Path | Contents |
 | --- | --- |
-| `users/{uid}` | Account document: `uid`, email, verification flag, first seen, last seen. |
-| `users/{uid}/threads/{threadId}` | One chat per document: title, timestamps and messages. |
+| `users/{uid}` | `uid`, email, verification flag, first seen, last seen. |
+| `users/{uid}/threads/{threadId}` | One chat per document: title, timestamps, messages. |
 
-Passwords are never written to the database. Firebase Authentication stores and
-hashes them, and [`firestore.rules`](./firestore.rules) refuses any account
-document containing a password field.
-
-If the page is served from anywhere other than `localhost`, add that domain under
-**Authentication → Settings → Authorized domains** or sign-in is rejected. Only
-chat text syncs: attachments stay in IndexedDB, and the tunnel URL, access token
-and theme never leave the browser.
+Passwords are never written to the database — Firebase Authentication hashes them, and the rules refuse any account document containing a password field. If the page is served from anywhere other than `localhost`, add that domain under **Authentication → Settings → Authorized domains** or sign-in is rejected.
 
 ## Behaviour
 
-- **Web search is automatic.** Questions that look time-sensitive or factual get a search before the answer; the sources appear as chips under the reply. There is no command to type.
-- **Answers stream** and are formatted as prose paragraphs, with lists only where the model actually used them.
-- **Attachments stay** on the composer so follow-up questions keep the photo or document in context until you remove it with ×.
+- **Web search is automatic.** Questions that look factual or time-sensitive get a search before the answer; sources appear as chips under the reply. No command to type.
+- **Answers stream** as prose paragraphs, with lists only where the model actually used them. **Stop** halts generation on the server, not just in the UI.
+- **Code arrives as code.** Fenced blocks render as copyable, syntax-highlighted snippets.
+- **Attachments stay** on the composer, so follow-ups keep the photo or document in context until you remove it with ×.
 - **Photos are downscaled** to 1024px in the browser before upload; PDF, DOCX and text files are read in the browser and only relevant excerpts are sent.
-- **Typing `@`** offers Photo and Documents, and `/` offers quick commands such as `/summarize`.
-- **Dictation** uses the browser's speech recognition and writes words into the composer as you speak. Chrome and Edge support it; Firefox does not.
-- **Appearance**: dark or light from the topbar switch or the collapsible sidebar panel, plus six accent colours (ice, violet, ember, mint, rose, sand), all remembered locally.
+- **Typing `@`** offers Photo and Documents, `/` offers quick commands such as `/summarize`.
+- **Dictation** uses the browser's speech recognition. Chrome and Edge support it; Firefox does not.
+- **Appearance**: dark or light plus six accents, all remembered locally.
+- **Legal pages** are real pages, not modals, and they follow the theme you picked.
+
+## Deploying the frontend
+
+`frontend/` is plain static files, so it can be hosted as-is. The repository ships a [`vercel.json`](./vercel.json) that points Vercel at it:
+
+```json
+{ "outputDirectory": "frontend" }
+```
+
+On Vercel, also set **Project → Settings → Build & Development Settings → Root Directory** to the repository root, and confirm **Output Directory** shows `frontend`; a stale value there overrides the file. Netlify and GitHub Pages need the same idea: publish directory `frontend`, no build command.
+
+## Project layout
+
+```
+TESSERACT/
+├─ frontend/                            served to the browser
+│  ├─ index.html  app.js  styles.css    the chat app
+│  ├─ cloud.js                          optional Firebase sync
+│  ├─ help.html  help.css               guide page
+│  ├─ terms.html  privacy.html  legal.css
+│  ├─ fonts/  vendor/  logo.png
+│  └─ firebase-config.js                created on demand (see Cloud sync)
+├─ backend/                             not served
+│  ├─ colab_server.py                   the Colab cell: models, API, tunnel
+│  └─ clients/
+│     ├─ tesseract_client.py            tiny stdlib client for the API
+│     └─ cli_chat.py                    terminal chat using that client
+├─ tests/
+│  ├─ test_server_units.py              backend helpers
+│  └─ test_cloud_units.mjs              cloud-sync helpers
+├─ media/
+│  ├─ TESSERACT.mp4                     demo recording
+│  └─ screenshots/                      stills used for posts
+├─ firestore.rules                      paste into the Firebase console
+├─ vercel.json                          serves frontend/ on Vercel
+└─ README.md
+```
+
+## Clients
+
+`backend/clients/tesseract_client.py` is a dependency-free wrapper around `/health` and `/chat`:
+
+```python
+from tesseract_client import TesseractClient
+
+client = TesseractClient(base_url="https://….trycloudflare.com")
+print(client.health())
+print(client.chat([{"role": "user", "content": "hi"}])["reply"])
+```
+
+`backend/clients/cli_chat.py` is the same client as a terminal chat. Point it at a tunnel with the `TESSERACT_URL` environment variable:
+
+```bash
+TESSERACT_URL=https://….trycloudflare.com python backend/clients/cli_chat.py
+```
 
 ## Tests
 
 ```bash
-python -m unittest test_server_units -v   # backend
-bun test_cloud_units.mjs                  # cloud sync helpers
+python -m unittest discover -s tests -p "test_*.py" -v   # backend
+bun tests/test_cloud_units.mjs                            # cloud sync helpers
 ```
 
-The Python tests run without a GPU, torch, or a model, and cover search parsing, the relevance gate, the search heuristic, prompt budgeting, image placement, the vision prompt wiring and the grounding block. The cloud tests run without a browser or a Firebase project and cover config parsing, auth error messages, the first-sign-in upload rules and the account document.
+Neither suite needs a GPU, a model, a browser or a Firebase project. The Python tests import the server with `TESSERACT_SKIP_LOAD` and `TESSERACT_FAKE_MODEL` set, so `fastapi`, `uvicorn` and `pydantic` must be installed; they cover search parsing, the relevance gate, the search heuristic, prompt budgeting, image placement, the vision prompt wiring and the grounding block. The JavaScript tests cover Firebase config parsing, auth error messages, the first-sign-in upload rules and the account document.
+
+## Troubleshooting
+
+| Symptom | Cause |
+| --- | --- |
+| Status dot stays red | The tunnel URL is stale (Colab restarted) or the cell is still downloading weights. Check `GET /health` in a browser tab. |
+| `401` on every request | `TESSERACT_TOKEN` is set in Colab but the sidebar's **Access token** is empty or different. |
+| Answers take minutes | The runtime is on CPU, not GPU. Check `"cuda": true` in `/health`. |
+| "Firestore is blocking this account" | The rules in step 5 were not published. |
+| Sign-in rejected on a hosted copy | The domain is missing from **Authentication → Authorized domains**. |
+| Photos ignored | The model answered a text-only turn; send the photo with the question in the same message. |
 
 ## History
 
 - Replaced `moondream2` with SmolVLM2-2.2B-Instruct and added a separate text model for non-image turns.
-- Added streaming answers, automatic source chips, an optional access token, and prompt budgeting.
-- Moved to a softer neutral design with a floating sidebar, suggestion cards and self-hosted fonts; added six accent themes and live dictation.
+- Added streaming answers, automatic source chips, an optional access token and prompt budgeting.
+- Moved to a softer neutral design with a floating sidebar, suggestion cards and self-hosted fonts; added six accents and live dictation.
+- Added Firebase accounts and cloud chats, a help page and the legal pages.
+- Split the repository into `frontend/` and `backend/`, and dropped the unused `logo-mark.png`.

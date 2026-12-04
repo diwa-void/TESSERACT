@@ -1,6 +1,6 @@
 // Unit tests for cloud.js (Firebase config parsing, auth messages, migration).
 //
-//   bun test_cloud_units.mjs        (or: node test_cloud_units.mjs)
+//   bun tests/test_cloud_units.mjs        (or: node tests/test_cloud_units.mjs)
 
 import assert from "node:assert/strict";
 import {
@@ -12,7 +12,7 @@ import {
   profilePayload,
   threadsToUpload,
   validateCredentials
-} from "./cloud.js";
+} from "../frontend/cloud.js";
 
 let passed = 0;
 const failures = [];

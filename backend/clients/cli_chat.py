@@ -1,10 +1,13 @@
-from tesseract_client import TesseractClient
+import os
 
-DEFAULT_URL = "https://reasonably-realtors-layer-allied.trycloudflare.com"
+from tesseract_client import TesseractClient
 
 
 def main():
-    client = TesseractClient(base_url=DEFAULT_URL, app_name="study-assistant")
+    client = TesseractClient(
+        base_url=os.getenv("TESSERACT_URL") or None,
+        app_name="study-assistant",
+    )
     print("Connected:", client.health())
     print("Type 'exit' to quit or 'clear' to reset conversation history.\n")
 
@@ -22,7 +25,7 @@ def main():
             continue
 
         history.append({"role": "user", "content": user_input})
-        res = client.chat(history, model="qwen3-1.7b", max_new_tokens=256)
+        res = client.chat(history, model="auto", max_new_tokens=256)
         reply = res.get("reply", "")
         history.append({"role": "assistant", "content": reply})
 

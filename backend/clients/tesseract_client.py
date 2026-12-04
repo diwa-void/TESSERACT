@@ -23,7 +23,7 @@ class TesseractClient:
     def chat(
         self,
         messages: list[dict],
-        model: str = "qwen3-1.7b",
+        model: str = "auto",
         max_new_tokens: int = 256,
     ) -> dict:
         payload = {

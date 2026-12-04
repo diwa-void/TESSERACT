@@ -1,22 +1,26 @@
-"""Unit tests for the pure parts of colab_server.py.
+"""Unit tests for the pure parts of backend/colab_server.py.
 
-Runs without a GPU, torch, or a model:
+Runs without a GPU, torch, or a model, from the repository root:
 
-    python -m unittest test_server_units -v
+    python -m unittest discover -s tests -p "test_*.py" -v
 """
 
 import base64
 import os
+import sys
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 # Must be set before importing the server: no model load, no cell startup.
 os.environ["TESSERACT_SKIP_LOAD"] = "1"
 os.environ["TESSERACT_FAKE_MODEL"] = "1"
 os.environ.pop("TESSERACT_TOKEN", None)
 
-import colab_server as srv  # noqa: E402
+import colab_server as srv  # noqa: E402  (from backend/)
 
 
 DDG_HTML = """
