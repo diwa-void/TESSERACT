@@ -4,6 +4,6 @@
 # Vendored binaries and minified bundles: never diff them as text.
 *.woff2 binary
 *.png binary
-frontend/vendor/** -diff
+frontend/vendor/** binary -diff
 *.min.js -diff
 *.min.mjs -diff

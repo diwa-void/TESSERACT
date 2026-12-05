@@ -50,7 +50,7 @@ No build step, no framework, no bundler: the folder is served as-is, and every r
 | `help.html` / `help.css` | The in-app guide, linked from the sidebar. |
 | `terms.html` / `privacy.html` / `legal.css` | The legal pages, also linked from the sidebar. |
 | `fonts/` | Self-hosted Figtree, Instrument Serif and JetBrains Mono — no font CDN. |
-| `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Gitignored; the app falls back to a CDN if the folder is missing. |
+| `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Committed, so the site serves them itself; the CDN is only a fallback for a checkout missing the folder. |
 | `logo.png` | The brand mark, used as the icon, the sidebar brand and a CSS mask. |
 
 What stays on the machine: chats (localStorage plus IndexedDB for attachments), the tunnel URL, the access token, the theme and the accent colour. Only chat text and image attachments are ever sent to the tunnel, and only chat text reaches Firebase when sync is on.

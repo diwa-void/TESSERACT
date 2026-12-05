@@ -1330,8 +1330,8 @@ const STOPWORDS = new Set((
 const newDocId = () => `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
-/* Readers are vendored locally when present, otherwise pulled from a CDN. Neither
-   bundle is committed: they are minified megabytes and blow up repo diffs. */
+/* Readers load from vendor/, which ships with the site; the CDN entries are
+   only a fallback for a checkout where the vendored bundles are missing. */
 const PDFJS_SOURCES = [
   { mod: "./vendor/pdf.min.mjs", worker: "./vendor/pdf.worker.min.mjs" },
   {
