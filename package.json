@@ -1,0 +1,8 @@
+{
+  "name": "tesseract",
+  "version": "1.0.0",
+  "description": "A study and code assistant running on your own Colab GPU",
+  "dependencies": {
+    "@vercel/speed-insights": "^1.0.0"
+  }
+}
